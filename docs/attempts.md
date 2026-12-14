@@ -48,3 +48,13 @@ State layers, because every failure so far is a disagreement between them:
 - `IsEquippedType` evaluates `Actor::GetEquippedObject(left)`; a native 2H weapon reports the weapon in *both* views, our grip reports the left hand empty.
 - Crash pattern seen twice: a stall/freeze inside `d3d11`/CommunityShaders render hooks, no CrashLogger report; unrelated to equip code as far as the stacks show.
 - Log: `Documents\My Games\Skyrim Special Edition\SKSE\GripSwitch.log`.
+
+## Later attempts
+
+| # | Method | Changed | Observed | Lesson |
+|---|---|---|---|---|
+| 8 | `write_call` patch on the engine's inner equip call (`EquipObject+0x170` on AE), rewriting the slot to the right hand — the reference mod's actual mechanism | pipeline position | the patch fired (`inner equip: ... rewritten to the right hand`), result identical to 7: fists idle, 2H swing, left hand usable | Where in the pipeline the slot is changed is not the blocker. |
+| 9 | Animation class change **plus** a real equip pass: `weaponData.animationType` 2H→1H, then unequip frame N / equip frame N+1 into the right hand, form slot left at `right` while the mode is on | form + state | **untested** | Hypothesis: the animation state is derived from the weapon's class, and a 2H class only has a 2H slot to look at, so a "2H class in the right-hand slot" is read as unarmed (idle) while the melee system still finds the weapon (2H swing, left hand free). This combination had never been tested: attempt 1 changed the class without an equip pass, attempts 2–8 did an equip pass without the class change. |
+
+Observed signature of the "class mismatch" state (attempts 7 and 8), worth recognising again:
+unarmed idle, 2H swings, left hand free, `get_equipped_items` reporting right-hand-only.

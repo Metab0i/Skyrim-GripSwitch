@@ -175,6 +175,9 @@ namespace THLC
 		// Set while the grip switch itself unequips/re-equips the weapon: the equip events that
 		// produces must not be mistaken for the player putting the weapon away.
 		std::atomic<bool> rebuilding{};
+		std::atomic<bool> gripPending{};
+		std::uint8_t originalAnimType{};
+		RE::FormID convertedWeapon{};
 		std::atomic<std::uint64_t> suppressUntil{};
 
 		std::uint64_t NowMs()
@@ -251,17 +254,18 @@ namespace THLC
 		// engine coalesces a same-frame unequip+equip into a slot edit, which updates the inventory
 		// entry but never builds the worn state, the weapon node or the animation state. Each pass
 		// keeps the form's declared slot overridden only for the duration of its own call.
-		bool MoveGrip(RE::Actor* a_actor, RE::TESObjectWEAP* a_weap, RE::BGSEquipSlot* a_from, RE::BGSEquipSlot* a_to)
+		bool MoveGrip(RE::Actor* a_actor, RE::TESObjectWEAP* a_weap, RE::BGSEquipSlot* a_from, RE::BGSEquipSlot* a_equipAs,
+			bool a_forceGrip)
 		{
 			auto* manager = RE::ActorEquipManager::GetSingleton();
-			if (!manager || !a_actor || !a_weap || !a_from || !a_to) {
+			if (!manager || !a_actor || !a_weap || !a_from || !a_equipAs) {
 				return false;
 			}
 
 			auto* extra = WornExtra(a_actor, a_weap);
 			auto* declared = a_weap->GetEquipSlot();
 			const auto weaponId = a_weap->GetFormID();
-			const auto toId = a_to->GetFormID();
+			const auto equipAsId = a_equipAs->GetFormID();
 			const auto declaredId = declared ? declared->GetFormID() : 0;
 
 			rebuilding = true;
@@ -271,23 +275,29 @@ namespace THLC
 			SKSE::log::info("unequipped {:08X} from {:08X}, equip pass queued for next frame", weaponId,
 				a_from->GetFormID());
 
-			SKSE::GetTaskInterface()->AddTask([weaponId, toId, declaredId] {
+			SKSE::GetTaskInterface()->AddTask([weaponId, equipAsId, declaredId, a_forceGrip] {
 				auto* actor = RE::PlayerCharacter::GetSingleton();
 				auto* mgr = RE::ActorEquipManager::GetSingleton();
 				auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weaponId);
-				auto* to = RE::TESForm::LookupByID<RE::BGSEquipSlot>(toId);
+				auto* equipAs = RE::TESForm::LookupByID<RE::BGSEquipSlot>(equipAsId);
 				auto* back = RE::TESForm::LookupByID<RE::BGSEquipSlot>(declaredId);
-				if (!actor || !mgr || !weapon || !to) {
+				if (!actor || !mgr || !weapon || !equipAs) {
 					rebuilding = false;
 					return;
 				}
 				auto* worn = WornExtra(actor, weapon);
-				weapon->SetEquipSlot(to);
-				mgr->EquipObject(actor, weapon, worn, 1, to, false, false, true, true);
-				weapon->SetEquipSlot(back);
+				weapon->SetEquipSlot(equipAs);
+				// While the grip mode is on, the form keeps declaring the hand it is in: the engine
+				// reads that slot again after the equip, when it builds the weapon node.
+				gripPending = a_forceGrip;
+				mgr->EquipObject(actor, weapon, worn, 1, equipAs, false, false, true, true);
+				gripPending = false;
+				if (!a_forceGrip) {
+					weapon->SetEquipSlot(back);
+				}
 				rebuilding = false;
 				suppressUntil = NowMs() + 1500;
-				SKSE::log::info("equipped {:08X} into {:08X} extra={}", weaponId, toId,
+				SKSE::log::info("equip pass done {:08X} as {:08X} extra={}", weaponId, equipAsId,
 					static_cast<const void*>(worn));
 				LogState("equip pass");
 				LogGraph("equip pass");
@@ -306,6 +316,12 @@ namespace THLC
 			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
 
 			if (player && weap && player->GetEquippedObject(false) == weap && player->GetEquippedObject(true) != weap) {
+				if (originalAnimType && convertedWeapon == id) {
+					weap->weaponData.animationType = static_cast<RE::WEAPON_TYPE>(originalAnimType);
+					SKSE::log::info("animation type restored to {}", static_cast<int>(originalAnimType));
+					originalAnimType = 0;
+					convertedWeapon = 0;
+				}
 				auto* leftObj = player->GetEquippedObject(true);
 				if (leftObj && g_slots.ready()) {
 					if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
@@ -313,7 +329,8 @@ namespace THLC
 							player, bound, nullptr, 1, g_slots.left, false, true, true, true);
 					}
 				}
-				MoveGrip(player, weap, g_slots.right, g_slots.both);
+				weap->SetEquipSlot(g_slots.both);
+				MoveGrip(player, weap, g_slots.right, g_slots.both, false);
 			}
 
 			SKSE::log::info("reverted {:08X} to BothHands ({})", id, a_reason);
@@ -381,9 +398,17 @@ namespace THLC
 				return;
 			}
 			g_tracked = weap->GetFormID();
+			// The animation state is derived from the weapon's animation class, and a two-handed
+			// class only has a two-handed slot to look at. Hand the form the one-handed class so
+			// the engine derives 1H idle/attacks for it, then let the equip pass rebuild everything.
+			originalAnimType = static_cast<std::uint8_t>(weap->weaponData.animationType.get());
+			convertedWeapon = weap->GetFormID();
+			weap->weaponData.animationType = weap->IsTwoHandedAxe() ? RE::WEAPON_TYPE::kOneHandAxe :
+																	 RE::WEAPON_TYPE::kOneHandSword;
 			const bool wasDrawn = player->AsActorState()->IsWeaponDrawn();
-			MoveGrip(player, weap, g_slots.both, g_slots.right);
-			SKSE::log::info("queued the grip switch, wasDrawn={}", wasDrawn);
+			MoveGrip(player, weap, g_slots.both, g_slots.right, true);
+			SKSE::log::info("grip switch: {:08X} animation type {} -> {}, wasDrawn={}", convertedWeapon,
+				static_cast<int>(originalAnimType), static_cast<int>(weap->weaponData.animationType.get()), wasDrawn);
 			SKSE::GetTaskInterface()->AddTask([wasDrawn] {
 				auto* actor = RE::PlayerCharacter::GetSingleton();
 				if (!actor || !armed) {
@@ -410,6 +435,39 @@ namespace THLC
 				g_tracked = 0;
 			}
 			equipObject(manager, actor, object, extra, count, slot, queue, force, sound, apply);
+		}
+
+		// The engine's equip routine performs the actual equip in an inner call. Rewriting the slot
+		// there, rather than issuing a second equip of our own, keeps everything the engine does
+		// after that call (worn state, weapon node, animation state) consistent with the new hand.
+		using InnerEquipFn = void (*)(std::int64_t*, RE::Actor*, RE::TESForm*, std::int64_t*, int, std::int64_t*,
+			char, char, char, char);
+		InnerEquipFn innerEquip{};
+
+		void InnerEquipThunk(std::int64_t* a_self, RE::Actor* a_actor, RE::TESForm* a_form, std::int64_t* a_extra,
+			int a_count, std::int64_t* a_slot, char a_queue, char a_force, char a_sounds, char a_apply)
+		{
+			auto* weapon = a_form ? a_form->As<RE::TESObjectWEAP>() : nullptr;
+			if (gripPending && weapon && a_actor && a_actor->IsPlayerRef() && g_slots.ready()) {
+				auto* declared = weapon->GetEquipSlot();
+				weapon->SetEquipSlot(g_slots.right);
+				SKSE::log::info("inner equip: {:08X} rewritten to the right hand", weapon->GetFormID());
+				innerEquip(a_self, a_actor, a_form, a_extra, a_count,
+					reinterpret_cast<std::int64_t*>(g_slots.right), a_queue, a_force, a_sounds, a_apply);
+				weapon->SetEquipSlot(declared);
+				gripPending = false;
+				return;
+			}
+			innerEquip(a_self, a_actor, a_form, a_extra, a_count, a_slot, a_queue, a_force, a_sounds, a_apply);
+		}
+
+		bool InstallInnerEquipHook()
+		{
+			auto& trampoline = SKSE::GetTrampoline();
+			const REL::Relocation<std::uintptr_t> target{ RELOCATION_ID(37938, 38894) };
+			innerEquip = reinterpret_cast<InnerEquipFn>(trampoline.write_call<5>(
+				target.address() + REL::Relocate(0xe5, 0x170), reinterpret_cast<std::uintptr_t>(InnerEquipThunk)));
+			return innerEquip != nullptr;
 		}
 
 		bool InstallEquipHook()
@@ -548,6 +606,10 @@ namespace THLC
 				if (!InstallEquipHook()) {
 					SKSE::log::error("equip hook failed; grip switching disabled");
 					return;
+				}
+				SKSE::GetTrampoline().create(64);
+				if (!InstallInnerEquipHook()) {
+					SKSE::log::warn("inner equip hook failed; the grip will fall back to the outer equip");
 				}
 				if (auto* input = RE::BSInputDeviceManager::GetSingleton()) {
 					input->AddEventSink(InputSink::GetSingleton());
