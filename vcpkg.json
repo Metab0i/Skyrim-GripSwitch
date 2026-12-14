@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg/master/scripts/vcpkg.schema.json",
+  "name": "two-handed-left-cast",
+  "version-string": "1.0.0",
+  "dependencies": [
+    "detours",
+    "directxtk",
+    "rapidcsv",
+    "simpleini",
+    {
+      "name": "spdlog",
+      "default-features": false,
+      "features": [
+        "wchar"
+      ]
+    },
+    "xbyak"
+  ]
+}
