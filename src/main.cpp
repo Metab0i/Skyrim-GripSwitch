@@ -451,28 +451,32 @@ namespace THLC
 
 			gripModeOn = false;
 			if (Settings::Get().useBehaviourPatch && player && weap) {
-				// Unequip anything currently held in the left hand (spell/shield/1H) before
-				// returning to two-handed, then restore the exact vanilla 2H state measured
-				// before grip switch: left process slot null, left graph vars 0, right = weapon type.
-				if (auto* leftObj = player->GetEquippedObject(true); leftObj && leftObj != weap && g_slots.ready()) {
-					if (auto* spell = leftObj->As<RE::SpellItem>()) {
-						player->DeselectSpell(spell);
-					} else if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
-						RE::ActorEquipManager::GetSingleton()->UnequipObject(
-							player, bound, nullptr, 1, g_slots.left, false, true, false, false);
-					}
-				}
-				if (auto* process = player->GetActorRuntimeData().currentProcess) {
-					process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
-					process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
-				}
-				const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
 				player->SetGraphVariableInt("iDynamicGripMode", 0);
-				player->SetGraphVariableInt("iRightHandType", twoHand);
-				player->SetGraphVariableInt("iLeftHandType", 0);
-				player->SetGraphVariableInt("iRightHandEquipped", twoHand);
-				player->SetGraphVariableInt("iLeftHandEquipped", 0);
-				SKSE::log::info("grip off: {:08X} restored to 2H (type={}), mode=0", id, twoHand);
+				if (player->GetEquippedObject(false) == weap) {
+					// Unequip anything currently held in the left hand (spell/shield/1H) before
+					// returning to two-handed, then restore the exact vanilla 2H state measured
+					// before grip switch: left process slot null, left graph vars 0, right = weapon type.
+					if (auto* leftObj = player->GetEquippedObject(true); leftObj && leftObj != weap && g_slots.ready()) {
+						if (auto* spell = leftObj->As<RE::SpellItem>()) {
+							player->DeselectSpell(spell);
+						} else if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
+							RE::ActorEquipManager::GetSingleton()->UnequipObject(
+								player, bound, nullptr, 1, g_slots.left, false, true, true, true);
+						}
+					}
+					if (auto* process = player->GetActorRuntimeData().currentProcess) {
+						process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
+						process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
+					}
+					const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
+					player->SetGraphVariableInt("iRightHandType", twoHand);
+					player->SetGraphVariableInt("iLeftHandType", 0);
+					player->SetGraphVariableInt("iRightHandEquipped", twoHand);
+					player->SetGraphVariableInt("iLeftHandEquipped", 0);
+					SKSE::log::info("grip off: {:08X} restored to 2H (type={}), mode=0 ({})", id, twoHand, a_reason);
+				} else {
+					SKSE::log::info("grip off: {:08X} already unequipped, cleared mode=0 ({})", id, a_reason);
+				}
 				LogState("grip off");
 				LogGraph("grip off");
 				Notify("Two-handed stance restored");
@@ -533,10 +537,6 @@ namespace THLC
 			auto* weap = rightObj ? rightObj->As<RE::TESObjectWEAP>() : nullptr;
 			if (!weap) {
 				Notify("No weapon in the right hand");
-				return true;
-			}
-			if (weap->IsBound()) {
-				Notify("Bound weapons can't use the left-hand stance");
 				return true;
 			}
 			if (!weap->IsTwoHandedSword() && !weap->IsTwoHandedAxe()) {
