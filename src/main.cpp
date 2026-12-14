@@ -670,7 +670,7 @@ namespace THLC
 					SKSE::GetTaskInterface()->AddTask([] { DumpState("f9"); });
 					continue;
 				}
-				if (device == 0 && code == 0x3F) { // F6: dispel the tracked summon effect (dev spike)
+				if (device == 0 && code == 0x44) { // F10: dispel the tracked summon effect (dev spike)
 					SKSE::GetTaskInterface()->AddTask([] {
 						auto* player = RE::PlayerCharacter::GetSingleton();
 						auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
