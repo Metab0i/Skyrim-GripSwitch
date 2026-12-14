@@ -271,6 +271,7 @@ namespace THLC
 		UnequipObjectFn unequipObject{};
 		bool internal{};
 		bool forceRecast{};
+		std::uint8_t originalAnimType{};
 
 		bool Revert(const char* a_reason)
 		{
@@ -283,6 +284,11 @@ namespace THLC
 			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
 			if (weap) {
 				weap->SetEquipSlot(g_slots.both);
+				if (originalAnimType) {
+					weap->weaponData.animationType = static_cast<RE::WEAPON_TYPE>(originalAnimType);
+					SKSE::log::info("animation type restored to {}", static_cast<int>(originalAnimType));
+					originalAnimType = 0;
+				}
 				SKSE::log::info("reverted {:08X} to BothHands ({})", id, a_reason);
 			}
 
@@ -375,6 +381,8 @@ namespace THLC
 			if (armed.exchange(0) && !Revert(reason)) Notify("Left casting off");
 		}
 
+		void PrepareLeft(RE::Actor* player);
+
 		bool Toggle()
 		{
 			auto* player = RE::PlayerCharacter::GetSingleton();
@@ -409,6 +417,7 @@ namespace THLC
 			}
 
 			armed = weap->GetFormID();
+			PrepareLeft(player);
 			Notify("Left casting enabled: select a left-hand spell");
 			return true;
 		}
@@ -421,10 +430,20 @@ namespace THLC
 			if (!weap || player->GetEquippedObject(false) != weap || weap->GetEquipSlot() != g_slots.both) {
 				return;
 			}
+			// A one-handed weapon plus a left-hand spell is a state the engine supports, so hand the
+			// weapon to the one-handed animation class first: the spell equip then has no conflict
+			// and never unequips (or dispels) the weapon.
+			originalAnimType = static_cast<std::uint8_t>(weap->weaponData.animationType.get());
+			if (weap->IsTwoHandedAxe()) {
+				weap->weaponData.animationType = RE::WEAPON_TYPE::kOneHandAxe;
+			} else if (weap->IsTwoHandedSword()) {
+				weap->weaponData.animationType = RE::WEAPON_TYPE::kOneHandSword;
+			}
 			weap->SetEquipSlot(g_slots.right);
 			g_tracked = weap->GetFormID();
 			settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(750);
-			SKSE::log::info("switched {:08X} '{}' to RightHand slot", g_tracked, weap->GetName());
+			SKSE::log::info("switched {:08X} '{}' to RightHand slot, animation type {} -> {}", g_tracked, weap->GetName(),
+				static_cast<int>(originalAnimType), static_cast<int>(weap->weaponData.animationType.get()));
 
 			if (weap->IsBound()) {
 				// The engine's unequip of the mirrored left entry tears down the summon's visual FX, and
@@ -487,9 +506,6 @@ namespace THLC
 					slot ? slot->GetFormID() : 0u,
 					armed.load(), g_tracked);
 			}
-			if (armed && spell && slot != g_slots.right && player == RE::PlayerCharacter::GetSingleton() && spell->GetEquipSlot() != g_slots.both) {
-				PrepareLeft(player);
-			}
 			// Selecting left magic can restore the summoning spell over the still-worn axe.
 			if (g_tracked && slot == g_slots.right && player == RE::PlayerCharacter::GetSingleton()) {
 				auto* right = player->GetEquippedObject(false);
@@ -503,19 +519,6 @@ namespace THLC
 			}
 			const bool leftSpell = slot && g_slots.ready() && slot->GetFormID() == g_slots.left->GetFormID();
 			equipSpell(manager, player, spell, slot);
-			if (leftSpell && player == RE::PlayerCharacter::GetSingleton()) {
-				SKSE::GetTaskInterface()->AddTask([] {
-					auto* actor = RE::PlayerCharacter::GetSingleton();
-					auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
-					if (!armed || !actor || !weapon || actor->GetEquippedObject(false) != weapon) return;
-					auto* process = actor->GetActorRuntimeData().currentProcess;
-					if (process && process->equippedObjects[RE::AIProcess::Hands::kLeft] != weapon) {
-						process->equippedObjects[RE::AIProcess::Hands::kLeft] = weapon;
-						SKSE::log::info("re-asserted left mirror on the tracked weapon");
-					}
-					DumpState("post-flip");
-				});
-			}
 			if (armed && player == RE::PlayerCharacter::GetSingleton()) LogState("spell equip");
 			if (armed && player == RE::PlayerCharacter::GetSingleton()) LogGraph("spell equip");
 		}
@@ -568,12 +571,9 @@ namespace THLC
 			equipSpell = entry.get();
 			REL::Relocation<EquipObjectFn> objectEntry{ RELOCATION_ID(37938, 38894) };
 			equipObject = objectEntry.get();
-			REL::Relocation<UnequipObjectFn> unequipEntry{ RELOCATION_ID(37945, 38901) };
-			unequipObject = unequipEntry.get();
 			if (DetourTransactionBegin() != NO_ERROR) return false;
 			if (DetourUpdateThread(GetCurrentThread()) != NO_ERROR ||
 				DetourAttach(reinterpret_cast<PVOID*>(&equipObject), reinterpret_cast<PVOID>(OnObject)) != NO_ERROR ||
-				DetourAttach(reinterpret_cast<PVOID*>(&unequipObject), reinterpret_cast<PVOID>(OnUnequip)) != NO_ERROR ||
 				DetourAttach(reinterpret_cast<PVOID*>(&equipSpell), reinterpret_cast<PVOID>(OnSpell)) != NO_ERROR) {
 				DetourTransactionAbort();
 				return false;
@@ -611,12 +611,6 @@ namespace THLC
 								actor->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kRightHand] = nullptr;
 							}
 						}
-					}
-					if (actor) {
-						auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
-						auto* leftObj = actor->GetEquippedObject(true);
-						if (weapon && leftObj && leftObj->GetFormID() == weapon->GetFormID()) return;
-						if (!leftObj || !leftObj->As<RE::SpellItem>()) Disable("left hand changed");
 					}
 				});
 			}
@@ -780,20 +774,7 @@ namespace THLC
 		{
 			if (event && (event->menuName == "MagicMenu" || event->menuName == "FavoritesMenu")) {
 				selecting = event->opening;
-				if (armed) {
-					// The menu equips through a path that bypasses the equip manager hooks: flip the slot first.
-					if (selecting) {
-						PrepareLeft(RE::PlayerCharacter::GetSingleton());
-					} else {
-						SKSE::GetTaskInterface()->AddTask([] {
-							if (!g_tracked) return;
-							auto* actor = RE::PlayerCharacter::GetSingleton();
-							auto* leftObj = actor ? actor->GetEquippedObject(true) : nullptr;
-							if (!leftObj || !leftObj->As<RE::SpellItem>()) Disable("no spell selected");
-						});
-					}
-					LogState(selecting ? "menu open" : "menu close");
-				}
+				if (armed) LogState(selecting ? "menu open" : "menu close");
 			}
 			return RE::BSEventNotifyControl::kContinue;
 		}
