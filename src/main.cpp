@@ -273,6 +273,8 @@ namespace THLC
 		using EquipObjectFn = void (*)(RE::ActorEquipManager*, RE::Actor*, RE::TESBoundObject*, RE::ExtraDataList*,
 			std::uint32_t, const RE::BGSEquipSlot*, bool, bool, bool, bool);
 		EquipObjectFn equipObject{};
+		using EquipSpellFn = void (*)(RE::ActorEquipManager*, RE::Actor*, RE::SpellItem*, const RE::BGSEquipSlot*);
+		EquipSpellFn equipSpell{};
 
 		// The equip that ends with the weapon in one hand also ends the drawn state, and a draw
 		// issued in that same frame is dropped because the new equip has not settled yet. Retry
@@ -330,7 +332,7 @@ namespace THLC
 			SKSE::log::info("marked {:08X} worn (left={})", a_object->GetFormID(), a_left);
 		}
 
-		RE::ExtraDataList* WornExtra(RE::Actor* a_actor, RE::TESObjectWEAP* a_weap)
+		RE::ExtraDataList* WornExtra(RE::Actor* a_actor, RE::TESBoundObject* a_weap)
 		{
 			for (const bool left : { false, true }) {
 				auto* entry = a_actor->GetEquippedEntryData(left);
@@ -439,9 +441,67 @@ namespace THLC
 			return true;
 		}
 
+		void SetProcessEquipSlot(RE::Actor* player, RE::TESForm* form, RE::BGSEquipSlot* slot)
+		{
+			if (!player || !form || !slot) return;
+			if (auto* process = player->GetActorRuntimeData().currentProcess) {
+				for (auto& eq : process->equippedForms) {
+					if (eq.object == form) {
+						eq.slot = slot;
+					}
+				}
+			}
+		}
+
+		void RestoreAnimType(RE::Actor* player = nullptr)
+		{
+			if (originalAnimType && convertedWeapon) {
+				if (auto* prev = RE::TESForm::LookupByID<RE::TESObjectWEAP>(convertedWeapon)) {
+					prev->weaponData.animationType = static_cast<RE::WEAPON_TYPE>(originalAnimType);
+					if (g_slots.both) {
+						prev->SetEquipSlot(g_slots.both);
+						SetProcessEquipSlot(player ? player : RE::PlayerCharacter::GetSingleton(), prev, g_slots.both);
+					}
+					SKSE::log::info("restored {:08X} '{}' animationType to {} and slot to BothHands",
+						convertedWeapon, prev->GetName(), static_cast<int>(originalAnimType));
+				}
+				originalAnimType = 0;
+				convertedWeapon = 0;
+			}
+		}
+
+		void ClearSpells(RE::Actor* player)
+		{
+			if (!player) return;
+			auto& rd = player->GetActorRuntimeData();
+			for (auto hand : { RE::Actor::SlotTypes::kLeftHand, RE::Actor::SlotTypes::kRightHand }) {
+				if (auto* magic = rd.selectedSpells[hand]) {
+					if (auto* spell = magic->As<RE::SpellItem>()) {
+						SKSE::log::info("clearing spell {:08X} '{}' from hand {}",
+							spell->GetFormID(), spell->GetName(), static_cast<int>(hand));
+						player->DeselectSpell(spell);
+					}
+				}
+			}
+		}
+
+		void ResetGripForSwitch(RE::Actor* player, const char* a_reason)
+		{
+			const auto id = g_tracked ? std::exchange(g_tracked, 0u) : armed.load();
+			armed.store(0);
+			gripModeOn = false;
+			RestoreAnimType(player);
+			if (player) {
+				player->SetGraphVariableInt("iDynamicGripMode", 0);
+				player->SetGraphVariableInt("iLeftHandEquipped_DG", 0);
+			}
+			SKSE::log::info("grip reset before switch: prev={:08X} ({})", id, a_reason);
+		}
+
 		bool Revert(const char* a_reason)
 		{
 			if (!g_tracked) {
+				RestoreAnimType();
 				return false;
 			}
 
@@ -451,22 +511,29 @@ namespace THLC
 
 			gripModeOn = false;
 			if (Settings::Get().useBehaviourPatch && player && weap) {
+				RestoreAnimType(player);
 				player->SetGraphVariableInt("iDynamicGripMode", 0);
+				player->SetGraphVariableInt("iLeftHandEquipped_DG", 0);
 				if (player->GetEquippedObject(false) == weap) {
-					// Unequip anything currently held in the left hand (spell/shield/1H) before
-					// returning to two-handed, then restore the exact vanilla 2H state measured
-					// before grip switch: left process slot null, left graph vars 0, right = weapon type.
 					if (auto* leftObj = player->GetEquippedObject(true); leftObj && leftObj != weap && g_slots.ready()) {
 						if (auto* spell = leftObj->As<RE::SpellItem>()) {
 							player->DeselectSpell(spell);
 						} else if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
+							auto* leftExtra = WornExtra(player, bound);
+							SKSE::log::info("grip off: unequipping left-hand '{}' ({:08X}, extra={})",
+								bound->GetName(), bound->GetFormID(), static_cast<const void*>(leftExtra));
 							RE::ActorEquipManager::GetSingleton()->UnequipObject(
-								player, bound, nullptr, 1, g_slots.left, false, true, true, true);
+								player, bound, leftExtra, 1, g_slots.left, false, true, true, true);
+						}
+					}
+					if (auto* leftMagic = player->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand]) {
+						if (auto* spell = leftMagic->As<RE::SpellItem>()) {
+							player->DeselectSpell(spell);
 						}
 					}
 					if (auto* process = player->GetActorRuntimeData().currentProcess) {
 						process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
-						process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
+						process->equippedObjects[RE::AIProcess::Hands::kLeft] = weap;
 					}
 					const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
 					player->SetGraphVariableInt("iRightHandType", twoHand);
@@ -474,22 +541,20 @@ namespace THLC
 					player->SetGraphVariableInt("iRightHandEquipped", twoHand);
 					player->SetGraphVariableInt("iLeftHandEquipped", 0);
 					SKSE::log::info("grip off: {:08X} restored to 2H (type={}), mode=0 ({})", id, twoHand, a_reason);
+					Notify("Two-handed stance restored");
 				} else {
+					if (!player->GetEquippedObject(false)) {
+						player->SetGraphVariableInt("iRightHandType", 0);
+						player->SetGraphVariableInt("iRightHandEquipped", 0);
+					}
 					SKSE::log::info("grip off: {:08X} already unequipped, cleared mode=0 ({})", id, a_reason);
 				}
 				LogState("grip off");
 				LogGraph("grip off");
-				Notify("Two-handed stance restored");
 				return true;
 			}
-
 			if (player && weap && player->GetEquippedObject(false) == weap && player->GetEquippedObject(true) != weap) {
-				if (originalAnimType && convertedWeapon == id) {
-					weap->weaponData.animationType = static_cast<RE::WEAPON_TYPE>(originalAnimType);
-					SKSE::log::info("animation type restored to {}", static_cast<int>(originalAnimType));
-					originalAnimType = 0;
-					convertedWeapon = 0;
-				}
+				RestoreAnimType();
 				auto* leftObj = player->GetEquippedObject(true);
 				if (leftObj && g_slots.ready()) {
 					if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
@@ -513,7 +578,7 @@ namespace THLC
 			if (armed.exchange(0) && !Revert(reason)) Notify("Two-handed grip");
 		}
 
-		void PrepareLeft(RE::Actor* player);
+		void PrepareLeft(RE::Actor* player, bool a_preserveLeft = false);
 
 		bool Toggle()
 		{
@@ -554,7 +619,7 @@ namespace THLC
 			return true;
 		}
 
-		void PrepareLeft(RE::Actor* player)
+		void PrepareLeft(RE::Actor* player, bool a_preserveLeft)
 		{
 			if (!armed || g_tracked || !player) return;
 			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(armed);
@@ -573,17 +638,32 @@ namespace THLC
 				// iDynamicGripMode=2, right hand type 1, right hand equipped 6. That is why their
 				// switch has no equip animation at all.
 				const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
+				originalAnimType = static_cast<std::uint8_t>(twoHand);
+				const auto oneHandType = weap->IsTwoHandedSword()
+					? RE::WEAPON_TYPE::kOneHandSword
+					: (weap->HasKeywordString("WeapTypeWarhammer")
+						? RE::WEAPON_TYPE::kOneHandMace
+						: RE::WEAPON_TYPE::kOneHandAxe);
+				weap->weaponData.animationType = oneHandType;
+				weap->SetEquipSlot(g_slots.right);
+				SetProcessEquipSlot(player, weap, g_slots.right);
 				if (auto* process = player->GetActorRuntimeData().currentProcess) {
 					process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
-					process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
+					if (!a_preserveLeft || process->equippedObjects[RE::AIProcess::Hands::kLeft] == weap) {
+						process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
+					}
 				}
+				const auto* leftNow = player->GetEquippedObject(true);
+				const bool clearLeftGraph = !a_preserveLeft || !leftNow || leftNow == weap;
 				player->SetGraphVariableInt("iDynamicGripMode", 2);
 				player->SetGraphVariableInt("iRightHandType", 1);
 				player->SetGraphVariableInt("iRightHandEquipped", twoHand);
-				player->SetGraphVariableInt("iLeftHandType", 0);
-				player->SetGraphVariableInt("iLeftHandEquipped", 0);
-				SKSE::log::info("seamless grip: {:08X} left hand released, mode=2, right type=1, equipped={}", convertedWeapon, twoHand);
-				LogState("grip");
+				if (clearLeftGraph) {
+					player->SetGraphVariableInt("iLeftHandType", 0);
+					player->SetGraphVariableInt("iLeftHandEquipped", 0);
+				}
+				SKSE::log::info("seamless grip: {:08X} left hand released, mode=2, weaponType {} -> {}, right type=1, equipped={}",
+					convertedWeapon, twoHand, static_cast<int>(oneHandType), twoHand);
 				LogGraph("grip");
 				return;
 			}
@@ -613,16 +693,83 @@ namespace THLC
 		void OnObject(RE::ActorEquipManager* manager, RE::Actor* actor, RE::TESBoundObject* object, RE::ExtraDataList* extra,
 			std::uint32_t count, const RE::BGSEquipSlot* slot, bool queue, bool force, bool sound, bool apply)
 		{
-			if (actor == RE::PlayerCharacter::GetSingleton() && object) {
+			const bool isPlayer = actor == RE::PlayerCharacter::GetSingleton();
+			if (isPlayer && object) {
 				SKSE::log::info("EquipObject '{}' slot={:08X} armed={:08X} tracked={:08X}",
 					object->GetName(), slot ? slot->GetFormID() : 0u, armed.load(), g_tracked);
 			}
-			if (g_tracked && actor == RE::PlayerCharacter::GetSingleton() && object && object->As<RE::TESObjectWEAP>() &&
-				object->GetFormID() != g_tracked) {
-				// A different weapon must be allowed to replace the tracked one.
-				g_tracked = 0;
+			bool protectTracked = false;
+			if (isPlayer && (armed || g_tracked) && object && g_slots.ready()) {
+				if (auto* weap = object->As<RE::TESObjectWEAP>()) {
+					const bool isTracked = weap->GetFormID() == g_tracked || weap->GetFormID() == armed.load();
+					const bool leftOnly = slot && g_slots.left && slot->GetFormID() == g_slots.left->GetFormID();
+					const bool isTwoHand = weap->IsTwoHandedSword() || weap->IsTwoHandedAxe() ||
+					                       (g_slots.both && weap->GetEquipSlot() == g_slots.both);
+					if (weap->IsBound()) {
+						if (isTwoHand) {
+							const auto prevId = g_tracked ? g_tracked : armed.load();
+							ResetGripForSwitch(actor, "2H bound weapon summoned");
+							ClearSpells(actor);
+							if (prevId && prevId != weap->GetFormID()) {
+								if (auto* prevWeap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(prevId)) {
+									auto* prevExtra = WornExtra(actor, prevWeap);
+									RE::ActorEquipManager::GetSingleton()->UnequipObject(
+										actor, prevWeap, prevExtra, 1, g_slots.both, false, true, false, true);
+								}
+							}
+							slot = g_slots.both;
+						} else {
+							protectTracked = true;
+						}
+					} else if (!isTracked && !leftOnly) {
+						ResetGripForSwitch(actor, "weapon switched");
+					} else if (!isTracked && leftOnly) {
+						protectTracked = true;
+					}
+				} else if (auto* armor = object->As<RE::TESObjectARMO>(); armor && armor->IsShield()) {
+					protectTracked = true;
+				} else if (object->As<RE::TESObjectLIGH>()) {
+					protectTracked = true;
+				}
+			}
+			if (protectTracked) {
+				const auto tid = g_tracked ? g_tracked : armed.load();
+				if (auto* trackedWeap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(tid);
+					trackedWeap && trackedWeap->GetEquipSlot() == g_slots.both) {
+					trackedWeap->SetEquipSlot(g_slots.right);
+					equipObject(manager, actor, object, extra, count, slot, queue, force, sound, apply);
+					trackedWeap->SetEquipSlot(g_slots.both);
+					return;
+				}
 			}
 			equipObject(manager, actor, object, extra, count, slot, queue, force, sound, apply);
+		}
+
+		void OnSpell(RE::ActorEquipManager* manager, RE::Actor* actor, RE::SpellItem* spell, const RE::BGSEquipSlot* slot)
+		{
+			const bool isPlayer = actor == RE::PlayerCharacter::GetSingleton();
+			if (isPlayer && spell) {
+				SKSE::log::info("EquipSpell '{}' slot={:08X} armed={:08X} tracked={:08X}",
+					spell->GetName(), slot ? slot->GetFormID() : 0u, armed.load(), g_tracked);
+			}
+			if (isPlayer && (armed || g_tracked) && spell && g_slots.ready()) {
+				const bool isRight = slot && slot->GetFormID() == g_slots.right->GetFormID();
+				const bool isBoth = (slot && slot->GetFormID() == g_slots.both->GetFormID()) ||
+				                    (spell->GetEquipSlot() == g_slots.both);
+				if (isRight || isBoth) {
+					ResetGripForSwitch(actor, "right/both spell equipped");
+				} else {
+					const auto tid = g_tracked ? g_tracked : armed.load();
+					if (auto* trackedWeap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(tid);
+						trackedWeap && trackedWeap->GetEquipSlot() == g_slots.both) {
+						trackedWeap->SetEquipSlot(g_slots.right);
+						equipSpell(manager, actor, spell, slot);
+						trackedWeap->SetEquipSlot(g_slots.both);
+						return;
+					}
+				}
+			}
+			equipSpell(manager, actor, spell, slot);
 		}
 
 		// The engine's equip routine performs the actual equip in an inner call. Rewriting the slot
@@ -661,10 +808,13 @@ namespace THLC
 		bool InstallEquipHook()
 		{
 			REL::Relocation<EquipObjectFn> objectEntry{ RELOCATION_ID(37938, 38894) };
+			REL::Relocation<EquipSpellFn> spellEntry{ RELOCATION_ID(37939, 38895) };
 			equipObject = objectEntry.get();
+			equipSpell = spellEntry.get();
 			if (DetourTransactionBegin() != NO_ERROR) return false;
 			if (DetourUpdateThread(GetCurrentThread()) != NO_ERROR ||
-				DetourAttach(reinterpret_cast<PVOID*>(&equipObject), reinterpret_cast<PVOID>(OnObject)) != NO_ERROR) {
+				DetourAttach(reinterpret_cast<PVOID*>(&equipObject), reinterpret_cast<PVOID>(OnObject)) != NO_ERROR ||
+				DetourAttach(reinterpret_cast<PVOID*>(&equipSpell), reinterpret_cast<PVOID>(OnSpell)) != NO_ERROR) {
 				DetourTransactionAbort();
 				return false;
 			}
@@ -745,7 +895,10 @@ namespace THLC
 			}
 			auto* who = a_event->actor.get();
 			auto* player = RE::PlayerCharacter::GetSingleton();
-			if (who != player || !armed) {
+			if (who != player) {
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (!armed) {
 				return RE::BSEventNotifyControl::kContinue;
 			}
 
@@ -770,6 +923,47 @@ namespace THLC
 		void __stdcall Render();
 		void           Register();
 	}
+	constexpr std::uint32_t kSerId = 'GRPS';
+	constexpr std::uint32_t kSerRecord = 'GRIP';
+	constexpr std::uint32_t kSerVersion = 1;
+	std::atomic<RE::FormID> g_loadedArmed{ 0 };
+
+	void OnSave(SKSE::SerializationInterface* a_intfc)
+	{
+		if (!a_intfc || !a_intfc->OpenRecord(kSerRecord, kSerVersion)) {
+			return;
+		}
+		const std::uint32_t id = armed.load();
+		a_intfc->WriteRecordData(&id, sizeof(id));
+		SKSE::log::info("cosave saved: armed={:08X}", id);
+	}
+
+	void OnLoad(SKSE::SerializationInterface* a_intfc)
+	{
+		g_loadedArmed.store(0);
+		if (!a_intfc) {
+			return;
+		}
+		std::uint32_t type = 0, version = 0, length = 0;
+		while (a_intfc->GetNextRecordInfo(type, version, length)) {
+			if (type == kSerRecord && version == kSerVersion && length == sizeof(std::uint32_t)) {
+				std::uint32_t oldId = 0;
+				if (a_intfc->ReadRecordData(&oldId, sizeof(oldId)) && oldId != 0) {
+					RE::FormID resolved = 0;
+					if (a_intfc->ResolveFormID(oldId, resolved)) {
+						g_loadedArmed.store(resolved);
+						SKSE::log::info("cosave loaded: armed={:08X} (raw={:08X})", resolved, oldId);
+					}
+				}
+			}
+		}
+	}
+
+	void OnRevert(SKSE::SerializationInterface*)
+	{
+		g_loadedArmed.store(0);
+	}
+
 
 	static void MessageHandler(SKSE::MessagingInterface::Message* a_message)
 	{
@@ -816,8 +1010,23 @@ namespace THLC
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 		case SKSE::MessagingInterface::kNewGame:
-		case SKSE::MessagingInterface::kSaveGame:
-			Disable("save/load");
+			Disable("load");
+			break;
+		case SKSE::MessagingInterface::kPostLoadGame:
+			if (const auto id = g_loadedArmed.exchange(0); id != 0) {
+				AddDelayedTask(250, [id] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
+					if (!player || !weap || armed || !g_slots.ready()) {
+						return;
+					}
+					if (player->GetEquippedObject(false) == weap && weap->GetEquipSlot() == g_slots.both) {
+						armed = id;
+						PrepareLeft(player, true);
+						SKSE::log::info("restored 1H grip after load for {:08X} '{}'", id, weap->GetName());
+					}
+				});
+			}
 			break;
 		default:
 			break;
@@ -879,6 +1088,12 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
 	if (auto* messaging = SKSE::GetMessagingInterface()) {
 		messaging->RegisterListener(THLC::MessageHandler);
+	}
+	if (auto* ser = SKSE::GetSerializationInterface()) {
+		ser->SetUniqueID(THLC::kSerId);
+		ser->SetSaveCallback(THLC::OnSave);
+		ser->SetLoadCallback(THLC::OnLoad);
+		ser->SetRevertCallback(THLC::OnRevert);
 	}
 
 	return true;
