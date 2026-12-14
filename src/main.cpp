@@ -1,6 +1,7 @@
 #include "PCH.h"
 
 #include <thread>
+#include <functional>
 #include <SimpleIni.h>
 
 #include "SKSEMenuFramework.h"
@@ -186,6 +187,16 @@ namespace THLC
 				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 		}
 
+		// SKSE's task queue can be drained in the very frame the task was posted, which is useless
+		// when a following engine pass has to observe the result of the previous one.
+		void AddDelayedTask(int a_ms, std::function<void()> a_fn)
+		{
+			std::thread([a_ms, fn = std::move(a_fn)] {
+				std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
+				SKSE::GetTaskInterface()->AddTask([fn] { fn(); });
+			}).detach();
+		}
+
 		void DumpState(const char* a_tag)
 		{
 			auto* player = RE::PlayerCharacter::GetSingleton();
@@ -233,6 +244,34 @@ namespace THLC
 		// The equip manager needs the inventory instance that carries the worn marker: with a null
 		// extra the item lands in the hand but the body and the animation state still treat the
 		// hand as empty.
+		RE::InventoryEntryData* FindEntry(RE::Actor* a_actor, RE::TESBoundObject* a_object)
+		{
+			auto* changes = a_actor ? a_actor->GetInventoryChanges() : nullptr;
+			if (!changes || !changes->entryList) {
+				return nullptr;
+			}
+			for (auto* entry : *changes->entryList) {
+				if (entry && entry->object == a_object) {
+					return entry;
+				}
+			}
+			return nullptr;
+		}
+
+		// The equip manager moves the item between hand slots, but the worn marker on the
+		// inventory instance is what the body and the animation state are built from. Setting it
+		// is the step a manager-level equip from a task does not perform.
+		void MarkWorn(RE::Actor* a_actor, RE::TESBoundObject* a_object, bool a_left)
+		{
+			auto* entry = FindEntry(a_actor, a_object);
+			if (!entry) {
+				SKSE::log::warn("no inventory entry for {:08X}", a_object ? a_object->GetFormID() : 0);
+				return;
+			}
+			entry->SetWorn(true, a_left);
+			SKSE::log::info("marked {:08X} worn (left={})", a_object->GetFormID(), a_left);
+		}
+
 		RE::ExtraDataList* WornExtra(RE::Actor* a_actor, RE::TESObjectWEAP* a_weap)
 		{
 			for (const bool left : { false, true }) {
@@ -275,7 +314,7 @@ namespace THLC
 			SKSE::log::info("unequipped {:08X} from {:08X}, equip pass queued for next frame", weaponId,
 				a_from->GetFormID());
 
-			SKSE::GetTaskInterface()->AddTask([weaponId, equipAsId, declaredId, a_forceGrip, extra] {
+			AddDelayedTask(120, [weaponId, equipAsId, declaredId, a_forceGrip, extra] {
 				auto* actor = RE::PlayerCharacter::GetSingleton();
 				auto* mgr = RE::ActorEquipManager::GetSingleton();
 				auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weaponId);
@@ -293,8 +332,18 @@ namespace THLC
 				// While the grip mode is on, the form keeps declaring the hand it is in: the engine
 				// reads that slot again after the equip, when it builds the weapon node.
 				gripPending = a_forceGrip;
-				mgr->EquipObject(actor, weapon, used, 1, equipAs, false, false, true, true);
+				mgr->EquipObject(actor, weapon, used, 1, equipAs, false, true, true, true);
 				gripPending = false;
+				if (a_forceGrip) {
+					MarkWorn(actor, weapon, false);
+				}
+				if (a_forceGrip) {
+					if (auto* process = actor->GetActorRuntimeData().currentProcess) {
+						process->Set3DUpdateFlag(RE::RESET_3D_FLAGS::kModel);
+						process->Update3DModel(actor);
+						SKSE::log::info("3D model rebuilt after the equip");
+					}
+				}
 				if (!a_forceGrip) {
 					weapon->SetEquipSlot(back);
 				}

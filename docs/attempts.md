@@ -63,3 +63,17 @@ unarmed idle, 2H swings, left hand free, `get_equipped_items` reporting right-ha
 Signature of attempt 9 (class change works, equip does not): 1H stance, equip animation plays, weapon on the back, swings hit nothing, log `equip pass done ... extra=0x0`.
 
 Ancillary: `bAlwaysActive=1` is already in `Skyrim.ini`, so alt-tab freezes are not the pause-on-focus case; they remain consistent with the CommunityShaders d3d11 device handling seen in the earlier stacks.
+| 11 | Delay the equip pass by 120 ms on a worker thread so it cannot share a frame with the unequip | timing | passes now separate in the log; same result | Frame coalescing was not the cause. |
+| 12 | `forceEquip=true` on the equip pass (the reference's remap path flags) | flags | same result | Force-equip is not the missing step. |
+| 13 | `InventoryEntryData::SetWorn(true, false)` after the equip (log: `marked ... worn`), then `Set3DUpdateFlag(kModel)` + `AIProcess::Update3DModel` | worn state + 3D rebuild | same result | The worn marker is accepted but the weapon is still built as a back-slung mesh. |
+
+Conclusion after 13 attempts: the engine bookkeeping accepts the state every time
+(`GetEquippedObject(right) == weapon`, worn marker set, class 1H), the animation state reads `0/0`,
+and the mesh is attached to the two-handed back node. The remaining explanation is a **node/biped
+build** that is derived once and not rebuilt for a form whose class changed at run time — i.e. the
+mesh was built as a 2H weapon and is never re-attached to the right-hand node.
+
+Implication: a same-form, runtime re-slot cannot produce a correct one-handed weapon. The options
+that do not fight that are (a) accept the reference mod's inventory-only behaviour, or (b) give the
+player a **native one-handed clone form** of the weapon on toggle, so the engine builds the mesh,
+nodes and animation state from a 1H form from the start.
