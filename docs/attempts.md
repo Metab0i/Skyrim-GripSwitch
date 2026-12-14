@@ -94,3 +94,26 @@ nodes and animation state from a 1H form from the start.
 - Ships **no** animations: its behaviour states reuse the game's own clips.
 
 **Conclusion:** neither mod changes the weapon's animation class. Both do only the equip-slot move we already do, publish a graph variable, and let a **behaviour patch** animate the weapon and its mesh node. Vanilla has no state for "two-handed weapon in a one-handed slot", which is exactly our signature (`types=0/0`, mesh slung on the back). A plugin-only solution cannot produce the model in the hand; the behaviour layer is the missing half, not more engine calls.
+
+## 15. Graph variables held, mesh still on the back (decisive measurement)
+
+Keeper log over 3 seconds after a grip switch:
+
+```
+grip keeper 12: want right=3 read 3/0
+...
+grip keeper 1: want right=3 read 3/0
+[equip pass] types=3/0 equipped=0/0
+```
+
+The animation state **did** become "one-handed weapon in the right hand, left empty" and stayed there.
+The weapon mesh still rendered on the character's back and swings hit nothing.
+
+That isolates the failure: `iRightHandType`/`iLeftHandType` drive the *clip selection*, not the mesh
+node or the melee weapon. The in-hand representation is built by the equip pipeline and/or the
+animation behaviour, and it is not rebuilt for a form whose slot was changed at run time outside that
+pipeline. `iRightHandEquipped` reads `0/0` while the weapon is nominally in the right hand, which is
+the mismatch in one number.
+
+Both reference implementations ship a Nemesis behaviour patch for exactly this (1048 and 3220 graph
+patch files); neither ships a way to do it from a plugin alone. The behaviour layer is not optional.

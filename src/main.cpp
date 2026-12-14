@@ -177,6 +177,8 @@ namespace THLC
 		// produces must not be mistaken for the player putting the weapon away.
 		std::atomic<bool> rebuilding{};
 		std::atomic<bool> gripPending{};
+		std::atomic<bool> gripModeOn{};
+		std::atomic<int> gripType{};
 		std::uint8_t originalAnimType{};
 		RE::FormID convertedWeapon{};
 		std::atomic<std::uint64_t> suppressUntil{};
@@ -195,6 +197,26 @@ namespace THLC
 				std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
 				SKSE::GetTaskInterface()->AddTask([fn] { fn(); });
 			}).detach();
+		}
+
+		// The engine rewrites the hand-type variables itself after an equip, so a one-shot write
+		// loses that race. Re-assert the grip state for a few seconds and log what the graph holds.
+		void KeepGripGraphState(int a_remaining)
+		{
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (!player || !gripModeOn || a_remaining <= 0) {
+				return;
+			}
+			const int type = gripType.load();
+			player->SetGraphVariableInt("iRightHandType", type);
+			player->SetGraphVariableInt("iLeftHandType", 0);
+			player->SetGraphVariableInt("iLeftHandEquipped", 0);
+			int right = -1;
+			int left = -1;
+			player->GetGraphVariableInt("iRightHandType", right);
+			player->GetGraphVariableInt("iLeftHandType", left);
+			SKSE::log::info("grip keeper {}: want right={} read {}/{}", a_remaining, type, right, left);
+			AddDelayedTask(250, [a_remaining] { KeepGripGraphState(a_remaining - 1); });
 		}
 
 		void DumpState(const char* a_tag)
@@ -382,6 +404,7 @@ namespace THLC
 			const auto id = std::exchange(g_tracked, 0u);
 			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
 
+			gripModeOn = false;
 			if (player && weap && player->GetEquippedObject(false) == weap && player->GetEquippedObject(true) != weap) {
 				if (originalAnimType && convertedWeapon == id) {
 					weap->weaponData.animationType = static_cast<RE::WEAPON_TYPE>(originalAnimType);
@@ -469,9 +492,12 @@ namespace THLC
 			// class only has a two-handed slot to look at. Hand the form the one-handed class so
 			// the engine derives 1H idle/attacks for it, then let the equip pass rebuild everything.
 			originalAnimType = static_cast<std::uint8_t>(weap->weaponData.animationType.get());
+			gripType = (originalAnimType == static_cast<std::uint8_t>(RE::WEAPON_TYPE::kTwoHandAxe)) ? 3 : 1;
+			gripModeOn = true;
 			convertedWeapon = weap->GetFormID();
 			weap->weaponData.animationType = weap->IsTwoHandedAxe() ? RE::WEAPON_TYPE::kOneHandAxe :
 																	 RE::WEAPON_TYPE::kOneHandSword;
+			KeepGripGraphState(12);
 			const bool wasDrawn = player->AsActorState()->IsWeaponDrawn();
 			MoveGrip(player, weap, g_slots.both, g_slots.right, true);
 			SKSE::log::info("grip switch: {:08X} animation type {} -> {}, wasDrawn={}", convertedWeapon,
