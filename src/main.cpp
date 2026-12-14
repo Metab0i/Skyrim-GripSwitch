@@ -172,33 +172,7 @@ namespace THLC
 		}
 
 		std::atomic<RE::FormID> armed{};
-		std::atomic<RE::FormID> pendingSpell{};
-		std::atomic<RE::FormID> pendingWeapon{};
 		std::chrono::steady_clock::time_point settle{};
-
-		// Dev-only: feed the game a real mouse button event, bypassing DirectInput. Leaked per press
-		// on purpose; the input pipeline may still hold the pointer after the call returns.
-		void InjectMouse(int a_button, bool a_down)
-		{
-			auto* manager = RE::BSInputDeviceManager::GetSingleton();
-			if (!manager) return;
-			const char* name = a_button == 0 ? "Left Attack/Block" : "Right Attack/Block";
-			auto* event = RE::ButtonEvent::Create(RE::INPUT_DEVICE::kMouse, RE::BSFixedString(name),
-				static_cast<std::uint32_t>(a_button), a_down ? 1.0f : 0.0f, a_down ? 0.0f : 0.05f);
-			if (!event) return;
-			RE::InputEvent* input = event;
-			manager->SendEvent(&input);
-			SKSE::log::info("injected mouse {} {}", a_button, a_down ? "down" : "up");
-		}
-
-		void InjectClick(int a_button)
-		{
-			InjectMouse(a_button, true);
-			std::thread([a_button]() {
-				std::this_thread::sleep_for(std::chrono::milliseconds(180));
-				SKSE::GetTaskInterface()->AddTask([a_button]() { InjectMouse(a_button, false); });
-			}).detach();
-		}
 
 		void DumpState(const char* a_tag)
 		{
@@ -209,72 +183,39 @@ namespace THLC
 			if (auto* process = player->GetActorRuntimeData().currentProcess) {
 				auto* right = process->equippedObjects[RE::AIProcess::Hands::kRight];
 				auto* left = process->equippedObjects[RE::AIProcess::Hands::kLeft];
-				SKSE::log::info("[{}] process right='{}' left='{}' armed={:08X} pendingSpell={:08X} pendingWeapon={:08X}",
+				SKSE::log::info("[{}] process right='{}' left='{}' armed={:08X}",
 					a_tag, right ? right->GetName() : "none", left ? left->GetName() : "none",
-					armed.load(), pendingSpell.load(), pendingWeapon.load());
+					armed.load());
 			}
 		}
 
-		// The visible part of a bound weapon is its FX form, and only the bound effect's own equip
-		// attaches it. Find the spell that summons this weapon so the summon can be run again.
-		RE::TESObjectWEAP* FindBoundWeapon(RE::SpellItem* a_spell)
+		// Menu equips bypass the equip manager hooks, so the behaviour graph can be left holding
+		// the old two-handed weapon data: the left hand then renders nothing and the stance stays
+		// wrong. Re-equipping the spell once through the manager rebuilds it.
+		void RefreshLeftGraph()
 		{
-			if (!a_spell) return nullptr;
-			for (auto* effect : a_spell->effects) {
-				auto* base = effect ? effect->baseEffect : nullptr;
-				if (base && base->HasArchetype(RE::EffectArchetypes::ArchetypeID::kBoundWeapon)) {
-					if (auto* weapon = base->data.associatedForm ? base->data.associatedForm->As<RE::TESObjectWEAP>() : nullptr) {
-						return weapon;
-					}
-				}
-			}
-			return nullptr;
+			if (!armed) return;
+			auto* actor = RE::PlayerCharacter::GetSingleton();
+			if (!actor) return;
+			auto* leftObj = actor->GetEquippedObject(true);
+			auto* spell = leftObj ? leftObj->As<RE::SpellItem>() : nullptr;
+			if (!spell) return;
+			if (GraphInt("iLeftHandEquipped") == 9 && GraphInt("iLeftHandType") == 9) return;
+			auto* rightObj = actor->GetEquippedObject(false);
+			auto* weapon = rightObj ? rightObj->As<RE::TESObjectWEAP>() : nullptr;
+			if (!weapon) return;
+			const int weaponType = static_cast<int>(weapon->weaponData.animationType.get());
+			// Re-equipping a spell that is already in the hand sends another TESEquipEvent, and
+			// other plugins' handlers crash on that repeat. Only the behaviour graph is corrected:
+			// the hand renders from these values, the engine rewrites them on real equips.
+			actor->SetGraphVariableInt(RE::BSFixedString("iRightHandType"), weaponType);
+			actor->SetGraphVariableInt(RE::BSFixedString("iRightHandEquipped"), weaponType);
+			actor->SetGraphVariableInt(RE::BSFixedString("iLeftHandType"), 9);
+			actor->SetGraphVariableInt(RE::BSFixedString("iLeftHandEquipped"), 9);
+			SKSE::log::info("graph repaired: types={}/{} equipped={}/{}", GraphInt("iRightHandType"),
+				GraphInt("iLeftHandType"), GraphInt("iRightHandEquipped"), GraphInt("iLeftHandEquipped"));
 		}
 
-		RE::SpellItem* FindBoundSpell(RE::TESBoundObject* a_weapon)
-		{
-			auto* data = RE::TESDataHandler::GetSingleton();
-			if (!data) {
-				return nullptr;
-			}
-			for (auto* spell : data->GetFormArray<RE::SpellItem>()) {
-				if (!spell) {
-					continue;
-				}
-				for (auto* effect : spell->effects) {
-					auto* base = effect ? effect->baseEffect : nullptr;
-					if (base && base->HasArchetype(RE::EffectArchetypes::ArchetypeID::kBoundWeapon) &&
-						base->data.associatedForm == a_weapon) {
-						return spell;
-					}
-				}
-			}
-			return nullptr;
-		}
-
-		// Runs the summon again once the stripped weapon has left the hands. A cast issued while
-		// the game is paused (a menu closing) is dropped, so it waits for unpaused frames.
-		void WakeBoundSummon(RE::SpellItem* a_spell, int a_frames = 0)
-		{
-			if (a_frames > 900) {
-				SKSE::log::warn("bound re-summon gave up: the game stayed paused");
-				return;
-			}
-			SKSE::GetTaskInterface()->AddTask([a_spell, a_frames]() {
-				auto* player = RE::PlayerCharacter::GetSingleton();
-				auto* ui = RE::UI::GetSingleton();
-				if (!player || !a_spell) return;
-				if (ui && ui->GameIsPaused()) {
-					WakeBoundSummon(a_spell, a_frames + 1);
-					return;
-				}
-				auto* caster = player->GetMagicCaster(RE::MagicSystem::CastingSource::kRightHand);
-				if (caster) {
-					caster->CastSpellImmediate(a_spell, false, player, 1.0f, false, -1.0f, player);
-					SKSE::log::info("re-summoned bound weapon with {:08X}", a_spell->GetFormID());
-				}
-			});
-		}
 		using EquipSpellFn = void (*)(RE::ActorEquipManager*, RE::Actor*, RE::SpellItem*, const RE::BGSEquipSlot*);
 		EquipSpellFn equipSpell{};
 		using EquipObjectFn = void (*)(RE::ActorEquipManager*, RE::Actor*, RE::TESBoundObject*, RE::ExtraDataList*,
@@ -284,7 +225,6 @@ namespace THLC
 			std::uint32_t, const RE::BGSEquipSlot*, bool, bool, bool, bool, const RE::BGSEquipSlot*);
 		UnequipObjectFn unequipObject{};
 		bool internal{};
-		bool forceRecast{};
 		std::uint8_t originalAnimType{};
 		RE::FormID convertedWeapon{};
 
@@ -309,63 +249,6 @@ namespace THLC
 			}
 
 			if (player && weap) {
-				if (weap->IsBound()) {
-					// Hand it back in place only while the summon is alive; once the engine has taken
-					// the weapon, its FX is dead and only a fresh summon brings the visual back.
-					const bool alive = !forceRecast && player->GetEquippedObject(false) == weap;
-					if (alive) {
-					auto* leftObj = player->GetEquippedObject(true);
-					if (leftObj && leftObj != weap) {
-						if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
-							internal = true;
-							RE::ActorEquipManager::GetSingleton()->UnequipObject(
-								player, bound, nullptr, 1, g_slots.left, false, true, false, true);
-							internal = false;
-						}
-					}
-					auto& selected = player->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand];
-					if (selected) selected = nullptr;
-					if (player->GetEquippedObject(false) == weap) {
-						auto* process = player->GetActorRuntimeData().currentProcess;
-						if (process) {
-							process->equippedObjects[RE::AIProcess::Hands::kLeft] = weap;
-						}
-					}
-					LogState("revert");
-					LogGraph("post-revert");
-					Notify("Two-handed stance restored");
-					return true;
-					}
-				}
-				if (forceRecast || player->GetEquippedObject(false) != weap) {
-					forceRecast = false;
-					if (auto* spell = FindBoundSpell(weap)) {
-						SKSE::log::info("bound restore: spell={:08X}, stripping the dead summon", spell->GetFormID());
-						if (auto* leftObj = player->GetEquippedObject(true); leftObj && leftObj != weap) {
-							if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
-								internal = true;
-								RE::ActorEquipManager::GetSingleton()->UnequipObject(
-									player, bound, nullptr, 1, g_slots.left, false, true, false, true);
-								internal = false;
-							}
-						}
-						auto& selected = player->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand];
-						if (selected) selected = nullptr;
-						internal = true;
-						RE::ActorEquipManager::GetSingleton()->UnequipObject(
-							player, weap, nullptr, 1, g_slots.both, false, true, false, true);
-						internal = false;
-						{
-							RE::BSPointerHandle<RE::Actor> caster;
-							player->DispelEffect(spell, caster);
-							SKSE::log::info("dispelled the old summon effect {:08X}", spell->GetFormID());
-						}
-						WakeBoundSummon(spell);
-						LogState("restore");
-						Notify("Summon restored");
-						return true;
-					}
-				}
 				if (player->GetEquippedObject(false) != weap) {
 					LogState("revert");
 					LogGraph("post-revert");
@@ -423,22 +306,21 @@ namespace THLC
 				Notify("No weapon in the right hand");
 				return true;
 			}
-			const bool convertedBound = weap->IsBound() && convertedWeapon == weap->GetFormID();
-			if (!convertedBound && !weap->IsTwoHandedSword() && !weap->IsTwoHandedAxe()) {
+			if (weap->IsBound()) {
+				Notify("Bound weapons can't use the left-hand stance");
+				return true;
+			}
+			if (!weap->IsTwoHandedSword() && !weap->IsTwoHandedAxe()) {
 				Notify("Only two-handed swords and axes can switch stance");
 				return true;
 			}
-			if (!convertedBound && weap->GetEquipSlot() != g_slots.both) {
+			if (weap->GetEquipSlot() != g_slots.both) {
 				Notify("Weapon is already in a one-handed stance");
 				return true;
 			}
 
 			armed = weap->GetFormID();
-			if (convertedBound) {
-				g_tracked = weap->GetFormID();
-			} else {
-				PrepareLeft(player);
-			}
+			PrepareLeft(player);
 			Notify("Left casting enabled: select a left-hand spell");
 			return true;
 		}
@@ -462,18 +344,10 @@ namespace THLC
 			}
 			weap->SetEquipSlot(g_slots.right);
 			g_tracked = weap->GetFormID();
+			convertedWeapon = g_tracked;
 			settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(750);
 			SKSE::log::info("switched {:08X} '{}' to RightHand slot, animation type {} -> {}", g_tracked, weap->GetName(),
 				static_cast<int>(originalAnimType), static_cast<int>(weap->weaponData.animationType.get()));
-
-			if (weap->IsBound()) {
-				// The engine's unequip of the mirrored left entry tears down the summon's visual FX, and
-				// re-equipping cannot bring it back. The slot is already RightHand so the incoming spell
-				// is no conflict; drop only our mirror pointer and never hand this weapon to an unequip.
-				player->GetActorRuntimeData().currentProcess->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
-				SKSE::log::info("bound {:08X}: mirror cleared without an unequip", g_tracked);
-				return;
-			}
 
 			auto* leftObj = player->GetEquippedObject(true);
 			if (leftObj == static_cast<RE::TESForm*>(weap)) {
@@ -493,32 +367,6 @@ namespace THLC
 			}
 		}
 
-		// A summon torn down by the engine takes the left spell with it; put the spell back once the
-		// re-summoned weapon is in hand.
-		void ApplyPendingSpell()
-		{
-			const auto weaponId = pendingWeapon.exchange(0);
-			const auto spellId = pendingSpell.exchange(0);
-			if (!weaponId || !spellId) {
-				return;
-			}
-			SKSE::GetTaskInterface()->AddTask([weaponId, spellId]() {
-				auto* actor = RE::PlayerCharacter::GetSingleton();
-				auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weaponId);
-				auto* spell = RE::TESForm::LookupByID<RE::SpellItem>(spellId);
-				if (!actor || !weapon || !spell || actor->GetEquippedObject(false) != weapon) {
-					SKSE::log::warn("pending spell {:08X} not restored: weapon {:08X} is not in the right hand", spellId, weaponId);
-					return;
-				}
-				armed = weaponId;
-				g_tracked = weaponId;
-				PrepareLeft(actor);
-				RE::ActorEquipManager::GetSingleton()->EquipSpell(actor, spell, g_slots.left);
-				SKSE::log::info("restored left spell {:08X} on the re-summoned weapon", spellId);
-				LogState("restored");
-			});
-		}
-
 		void OnSpell(RE::ActorEquipManager* manager, RE::Actor* player, RE::SpellItem* spell, const RE::BGSEquipSlot* slot)
 		{
 			if (player == RE::PlayerCharacter::GetSingleton()) {
@@ -527,28 +375,10 @@ namespace THLC
 					slot ? slot->GetFormID() : 0u,
 					armed.load(), g_tracked);
 			}
-			// Selecting left magic can restore the summoning spell over the still-worn axe.
-			if (g_tracked && slot == g_slots.right && player == RE::PlayerCharacter::GetSingleton()) {
-				auto* right = player->GetEquippedObject(false);
-				if (right && right->GetFormID() == g_tracked && right->As<RE::TESObjectWEAP>()->IsBound() &&
-					player->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kRightHand] == spell) return;
-			}
 			if (armed && slot && g_slots.ready() && slot->GetFormID() == g_slots.right->GetFormID() && player == RE::PlayerCharacter::GetSingleton()) {
 				// A right-hand spell replaces the weapon; drop the mode instead of leaving the summon
 				// and a spell sharing one hand.
 				Disable("right hand casts");
-			}
-			if (player == RE::PlayerCharacter::GetSingleton() && spell) {
-				if (auto* weapon = FindBoundWeapon(spell); weapon && (weapon->IsTwoHandedAxe() || weapon->IsTwoHandedSword())) {
-					// Convert before the spell is ever cast, so the summon's own equip puts the
-					// weapon in the right hand only: no left entry, and its FX is never at risk.
-					originalAnimType = static_cast<std::uint8_t>(weapon->weaponData.animationType.get());
-					convertedWeapon = weapon->GetFormID();
-					weapon->weaponData.animationType = weapon->IsTwoHandedAxe() ? RE::WEAPON_TYPE::kOneHandAxe : RE::WEAPON_TYPE::kOneHandSword;
-					weapon->SetEquipSlot(g_slots.right);
-					SKSE::log::info("bound {:08X}: animation type {} -> 1H, right hand only (spell {:08X})",
-						convertedWeapon, static_cast<int>(originalAnimType), spell->GetFormID());
-				}
 			}
 			const bool leftSpell = slot && g_slots.ready() && slot->GetFormID() == g_slots.left->GetFormID();
 			equipSpell(manager, player, spell, slot);
@@ -576,9 +406,6 @@ namespace THLC
 				g_tracked = 0;
 			}
 			equipObject(manager, actor, object, extra, count, slot, queue, force, sound, apply);
-			if (object && pendingWeapon && object->GetFormID() == pendingWeapon.load()) {
-				ApplyPendingSpell();
-			}
 		}
 
 		void OnUnequip(RE::ActorEquipManager* manager, RE::Actor* actor, RE::TESBoundObject* object, RE::ExtraDataList* extra,
@@ -629,25 +456,6 @@ namespace THLC
 			if (!a_events) {
 				return RE::BSEventNotifyControl::kContinue;
 			}
-			// Spell removal does not always emit TESEquipEvent. Read hands on the game thread.
-			if (armed) {
-				SKSE::GetTaskInterface()->AddTask([] {
-					if (!g_tracked || selecting || std::chrono::steady_clock::now() < settle) return;
-					auto* actor = RE::PlayerCharacter::GetSingleton();
-					if (actor) {
-						auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
-						auto* process = actor->GetActorRuntimeData().currentProcess;
-						if (weapon && weapon->IsBound() && process) {
-							auto& right = process->equippedObjects[RE::AIProcess::Hands::kRight];
-							if (right && right->As<RE::SpellItem>() && actor->GetEquippedObject(true) && actor->GetEquippedObject(true)->As<RE::SpellItem>()) {
-								right = weapon;
-								actor->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kRightHand] = nullptr;
-							}
-						}
-					}
-				});
-			}
-
 			auto& settings = Settings::Get();
 			for (auto* event = *a_events; event; event = event->next) {
 				auto* button = event->AsButtonEvent();
@@ -657,43 +465,10 @@ namespace THLC
 
 				const auto device = static_cast<std::uint32_t>(button->GetDevice());
 				const auto code = button->GetIDCode();
-				if (button->GetDevice() == RE::INPUT_DEVICE::kMouse) {
-					SKSE::log::info("saw mouse id={} value={:.2f} user='{}'", code, button->Value(), button->QUserEvent().c_str());
-				}
-				if (armed) {
-					static std::atomic<std::int64_t> lastLog{};
-					const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-					if (now - lastLog.exchange(now) > 400) LogGraph("key");
-				}
-
-				if (code == 0x43) { // F9: dump every state layer into the log
-					SKSE::GetTaskInterface()->AddTask([] { DumpState("f9"); });
+				if (device == 0 && code == 0x73) { // F4: dump every state layer into the log
+					SKSE::GetTaskInterface()->AddTask([] { DumpState("f4"); });
 					continue;
 				}
-				if (device == 0 && code == 0x44) { // F10: dispel the tracked summon effect (dev spike)
-					SKSE::GetTaskInterface()->AddTask([] {
-						auto* player = RE::PlayerCharacter::GetSingleton();
-						auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
-						if (!player || !weapon) {
-							SKSE::log::warn("F6: nothing tracked");
-							return;
-						}
-						if (auto* spell = FindBoundSpell(weapon)) {
-							RE::BSPointerHandle<RE::Actor> caster;
-							player->DispelEffect(spell, caster);
-							SKSE::log::info("F6: dispelled {:08X}", spell->GetFormID());
-						} else {
-							SKSE::log::warn("F6: no summon spell for {:08X}", g_tracked);
-						}
-					});
-					continue;
-				}
-				if (device == 0 && (code == 0x41 || code == 0x42)) { // F7/F8: real left/right mouse click
-					const int button = code == 0x41 ? 0 : 1;
-					SKSE::GetTaskInterface()->AddTask([button] { InjectClick(button); });
-					continue;
-				}
-
 				if (g_capturing.exchange(false)) {
 					settings.toggleDevice = device;
 					settings.toggleKey = code;
@@ -736,28 +511,21 @@ namespace THLC
 			}
 			auto* who = a_event->actor.get();
 			auto* player = RE::PlayerCharacter::GetSingleton();
-			if (who == player && a_event->equipped && pendingWeapon && pendingWeapon.load() == a_event->baseObject) {
-				ApplyPendingSpell();
-			}
-			// The bound enchantment is the visible part of the summon. The engine strips it on the
-			// effect running out and on a forced dispel, ahead of any unequip it performs itself.
-			if (who == player && !a_event->equipped && armed) {
-				auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(armed.load());
-				auto* enchant = weapon ? weapon->formEnchanting : nullptr;
-				if (enchant && enchant->GetFormID() == a_event->baseObject) {
-					SKSE::GetTaskInterface()->AddTask([] {
-						auto* actor = RE::PlayerCharacter::GetSingleton();
-						if (!armed || !actor) return;
-						auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(armed.load());
-						if (!weapon) return;
-						auto* leftObj = actor->GetEquippedObject(true);
-						if (auto* leftSpell = leftObj ? leftObj->As<RE::SpellItem>() : nullptr) {
-							pendingSpell = leftSpell->GetFormID();
-							pendingWeapon = weapon->GetFormID();
-						}
-						forceRecast = true;
-						Disable("summon dispelled");
-					});
+			// A left spell can enter or leave the hand without the manager hooks seeing it (menus).
+			if (who == player && armed) {
+				auto* base = RE::TESForm::LookupByID(a_event->baseObject);
+				if (base && base->As<RE::SpellItem>()) {
+					if (a_event->equipped) {
+						SKSE::GetTaskInterface()->AddTask([] { RefreshLeftGraph(); });
+					} else {
+						SKSE::GetTaskInterface()->AddTask([] {
+							auto* actor = RE::PlayerCharacter::GetSingleton();
+							if (!armed || !actor) return;
+							auto* leftObj = actor->GetEquippedObject(true);
+							if (leftObj && leftObj->As<RE::SpellItem>()) return;
+							Disable("left spell removed");
+						});
+					}
 				}
 			}
 			if (who != player || !armed) {
@@ -798,11 +566,6 @@ namespace THLC
 						g_tracked = 0;
 						SKSE::log::info("right hand casts now; summon left to the engine");
 						return;
-					}
-					auto* leftObj = actor->GetEquippedObject(true);
-					if (auto* leftSpell = leftObj ? leftObj->As<RE::SpellItem>() : nullptr) {
-						pendingSpell = leftSpell->GetFormID();
-						pendingWeapon = weapon->GetFormID();
 					}
 					Disable("weapon unequipped");
 				});
