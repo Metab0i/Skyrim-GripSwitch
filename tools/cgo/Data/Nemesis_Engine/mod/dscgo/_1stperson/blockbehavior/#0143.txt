@@ -1,0 +1,26 @@
+		<hkobject name="#0143" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#0158</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">BlockBashIntroMSG</hkparam>
+			<hkparam name="generators" numelements="12">
+				#0148
+				#0156
+				#0156
+				#0156
+				#0156
+<!-- MOD_CODE ~dscgo~ OPEN -->
+				#0156
+				#0156
+<!-- ORIGINAL -->
+				#0154
+				#0152
+<!-- CLOSE -->
+				#0150
+				#0148
+				#0148
+				#0146
+				#0144
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

@@ -1,0 +1,30 @@
+		<hkobject name="#0213" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#0228</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">BlockIdle_MSG</hkparam>
+			<hkparam name="generators" numelements="12">
+				#0216
+<!-- MOD_CODE ~dscgo~ OPEN -->
+				#0214
+				#0214
+				#0214
+				#0214
+				#0214
+				#0214
+<!-- ORIGINAL -->
+				#0227
+				#0227
+				#0227
+				#0227
+				#0220
+				#0220
+<!-- CLOSE -->
+				#0219
+				#0216
+				#0216
+				#0215
+				#0214
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

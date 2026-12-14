@@ -77,3 +77,20 @@ Implication: a same-form, runtime re-slot cannot produce a correct one-handed we
 that do not fight that are (a) accept the reference mod's inventory-only behaviour, or (b) give the
 player a **native one-handed clone form** of the weapon on toggle, so the engine builds the mesh,
 nodes and animation state from a 1H form from the start.
+
+## Reverse engineering the two working mods (14)
+
+**Combat Gameplay Overhaul 33767** (Papyrus, no DLL, no SKSE plugin of its own):
+- Grip change = `Weapon.SetEquipType(OneHandedSlot)` (same equipment-slot move we do), applied on hotkey, on item add, and by a `SearchFor2HW` sweep.
+- Animation state = graph variables, e.g. `bUseAltGrip`, plus speed/lean variables.
+- Ships 64 `.hkx` replacing `2hm_*` clips with one-handed-looking animations.
+- Ships 3220 Nemesis behaviour patch files (`txt` XML) that add grip states to the graph.
+
+**Dynamic Grip 110031** (`DynamicGrip.dll`, built with symbols):
+- Thunk hooks: `EquipObject`, `UnEquipObject`, `BoundWeaponEquipObject`, `dupeEquipSlot`, `getEquipTypeIconDisplay`, `BlockNPCEquip`.
+- Helpers: `mainFunctions::equipRightSlot`, `equipLeftSlot`, `unequipSlot`, `unequipLeftSlot`.
+- Graph variables: `iDynamicGripMode`, `iLeftHandEquipped_DG`, plus `iRightHandType`/`iLeftHandType`/`iLeftHand`.
+- Ships 1048 Nemesis patch files, 105 of them gated on `iDynamicGripMode`, across `0_master` and `1hm_behavior`.
+- Ships **no** animations: its behaviour states reuse the game's own clips.
+
+**Conclusion:** neither mod changes the weapon's animation class. Both do only the equip-slot move we already do, publish a graph variable, and let a **behaviour patch** animate the weapon and its mesh node. Vanilla has no state for "two-handed weapon in a one-handed slot", which is exactly our signature (`types=0/0`, mesh slung on the back). A plugin-only solution cannot produce the model in the hand; the behaviour layer is the missing half, not more engine calls.

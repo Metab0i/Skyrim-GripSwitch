@@ -336,6 +336,15 @@ namespace THLC
 				gripPending = false;
 				if (a_forceGrip) {
 					MarkWorn(actor, weapon, false);
+					// The animation state is a set of graph variables, and a weapon the engine did
+					// not equip natively never gets them written. Publish the one-handed state that
+					// matches the form's new class so the 1hm behaviour drives the weapon.
+					const auto rightType = static_cast<std::int32_t>(weapon->weaponData.animationType.get());
+					actor->SetGraphVariableInt("iRightHandType", rightType);
+					actor->SetGraphVariableInt("iLeftHandType", 0);
+					actor->SetGraphVariableInt("iLeftHandEquipped", 0);
+					actor->SetGraphVariableInt("iLeftHand", 0);
+					SKSE::log::info("graph variables set: iRightHandType={} left=0", rightType);
 				}
 				if (a_forceGrip) {
 					if (auto* process = actor->GetActorRuntimeData().currentProcess) {
@@ -346,6 +355,12 @@ namespace THLC
 				}
 				if (!a_forceGrip) {
 					weapon->SetEquipSlot(back);
+				}
+				if (!a_forceGrip) {
+					const auto twoHand = static_cast<std::int32_t>(weapon->weaponData.animationType.get());
+					actor->SetGraphVariableInt("iRightHandType", twoHand);
+					actor->SetGraphVariableInt("iLeftHandType", twoHand);
+					SKSE::log::info("graph variables restored: type={}", twoHand);
 				}
 				rebuilding = false;
 				suppressUntil = NowMs() + 1500;

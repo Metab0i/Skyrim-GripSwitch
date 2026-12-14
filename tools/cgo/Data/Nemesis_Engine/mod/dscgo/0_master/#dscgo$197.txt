@@ -1,0 +1,10 @@
+		<hkobject name="#dscgo$197" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#dscgo$169</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">LeftHand_AttackPowerForward_IsPlayer_MSG</hkparam>
+			<hkparam name="generators" numelements="2">
+				#dscgo$208 #dscgo$198
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

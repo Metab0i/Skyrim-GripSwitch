@@ -1,0 +1,15 @@
+		<hkobject name="#2708" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#2717</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">H2H_AttackRightPowerRorwardRightHandMSG</hkparam>
+			<hkparam name="generators" numelements="2">
+<!-- MOD_CODE ~dscgo~ OPEN -->
+				#dscgo$59
+<!-- ORIGINAL -->
+				#2714
+<!-- CLOSE -->
+				#2709
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

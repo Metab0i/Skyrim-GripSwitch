@@ -1,0 +1,3 @@
+		<hkobject name="#dscgo$285" class="hkbExpressionCondition" signature="0x1c3c1045">
+			<hkparam name="expression">!bInJumpState &amp;&amp; !bIsRolling</hkparam>
+		</hkobject>

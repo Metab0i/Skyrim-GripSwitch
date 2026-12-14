@@ -1,0 +1,36 @@
+		<hkobject name="#0109" class="hkbClipTriggerArray" signature="0x59c23a0f">
+			<hkparam name="triggers" numelements="2">
+				<hkobject>
+<!-- MOD_CODE ~dscgo~ OPEN -->
+					<hkparam name="localTime">0.033000</hkparam>
+<!-- ORIGINAL -->
+					<hkparam name="localTime">0.167000</hkparam>
+<!-- CLOSE -->
+					<hkparam name="event">
+						<hkobject>
+							<hkparam name="id">0</hkparam>
+							<hkparam name="payload">null</hkparam>
+						</hkobject>
+					</hkparam>
+					<hkparam name="relativeToEndOfClip">false</hkparam>
+					<hkparam name="acyclic">false</hkparam>
+					<hkparam name="isAnnotation">false</hkparam>
+				</hkobject>
+				<hkobject>
+<!-- MOD_CODE ~dscgo~ OPEN -->
+					<hkparam name="localTime">0.367000</hkparam>
+<!-- ORIGINAL -->
+					<hkparam name="localTime">0.500000</hkparam>
+<!-- CLOSE -->
+					<hkparam name="event">
+						<hkobject>
+							<hkparam name="id">1</hkparam>
+							<hkparam name="payload">null</hkparam>
+						</hkobject>
+					</hkparam>
+					<hkparam name="relativeToEndOfClip">false</hkparam>
+					<hkparam name="acyclic">false</hkparam>
+					<hkparam name="isAnnotation">false</hkparam>
+				</hkobject>
+			</hkparam>
+		</hkobject>

@@ -1,0 +1,10 @@
+		<hkobject name="#dscgo$565" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#4111</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">SneakIdle_TestLeftHand_2HW_MSG</hkparam>
+			<hkparam name="generators" numelements="11">
+				#4165 #dscgo$573 #dscgo$573 #dscgo$573 #dscgo$573 #dscgo$573 #dscgo$573 #4169 #dscgo$566 #4169 #dscgo$566
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>
