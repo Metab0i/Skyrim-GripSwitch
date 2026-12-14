@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(TwoHandedLeftCast VERSION 1.0.0 LANGUAGES CXX)
+project(GripSwitch VERSION 0.1.0 LANGUAGES CXX)
 
 # CommonLibSSE-NG is consumed from lib/commonlibsse-ng (pinned to a release tag).
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -17,7 +17,7 @@ find_library(DETOURS_DEBUG detours PATHS "${detours_root}/debug/lib" NO_DEFAULT_
 add_commonlibsse_plugin(${PROJECT_NAME}
 	AUTHOR "Metab0i"
 	NAME "${PROJECT_NAME}"
-	DESCRIPTION "Toggles a two-handed weapon to the right-hand equip slot so the left hand can cast."
+	DESCRIPTION "Switches an equipped melee weapon between its two-handed and one-handed grip in place."
 	VERSION ${PROJECT_VERSION}
 	SOURCES
 		src/PCH.h
