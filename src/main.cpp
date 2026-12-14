@@ -47,6 +47,7 @@ namespace THLC
 			toggleDevice = static_cast<std::uint32_t>(ini.GetLongValue("General", "iToggleDevice", kDeviceKeyboard));
 			autoRevertOnSheathe = ini.GetBoolValue("General", "bAutoRevertOnSheathe", false);
 			showNotification = ini.GetBoolValue("General", "bShowNotification", true);
+			useBehaviourPatch = ini.GetBoolValue("General", "bUseDynamicGripBehaviour", false);
 		}
 
 		void Save() const
@@ -58,6 +59,7 @@ namespace THLC
 			ini.SetLongValue("General", "iToggleDevice", static_cast<long>(toggleDevice));
 			ini.SetBoolValue("General", "bAutoRevertOnSheathe", autoRevertOnSheathe);
 			ini.SetBoolValue("General", "bShowNotification", showNotification);
+			ini.SetBoolValue("General", "bUseDynamicGripBehaviour", useBehaviourPatch);
 			ini.SaveFile(kIniPath);
 		}
 
@@ -65,6 +67,7 @@ namespace THLC
 		std::uint32_t toggleDevice{ kDeviceKeyboard };
 		bool          autoRevertOnSheathe{ false };
 		bool          showNotification{ true };
+		bool          useBehaviourPatch{ false };
 	};
 
 	namespace
@@ -141,9 +144,42 @@ namespace THLC
 			return value;
 		}
 
+		void LogState(std::string_view a_tag);
+
 		void LogGraph(const char* tag)
 		{
 			SKSE::log::info("[{}] types={}/{} equipped={}/{}", tag, GraphInt("iRightHandType"), GraphInt("iLeftHandType"), GraphInt("iRightHandEquipped"), GraphInt("iLeftHandEquipped"));
+		}
+
+		// Everything a working grip state is made of, so one key press records it all.
+		void DumpAll(const char* a_tag)
+		{
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (!player) {
+				return;
+			}
+			LogState(a_tag);
+			LogGraph(a_tag);
+			auto g = [&](const char* a_name) {
+				int value = -1;
+				player->GetGraphVariableInt(a_name, value);
+				return value;
+			};
+			SKSE::log::info("[{}] grip={} leftEqDG={} iLeftHand={} iRightHand={} eqDG={}", a_tag,
+				g("iDynamicGripMode"), g("iLeftHandEquipped_DG"), g("iLeftHand"), g("iRightHand"), g("Equipped_DG"));
+
+			auto* right = player->GetEquippedObject(false);
+			if (auto* weapon = right ? right->As<RE::TESObjectWEAP>() : nullptr) {
+				SKSE::log::info("[{}] weapon {:08X} '{}' class={} slot={:08X} weapType={}", a_tag, weapon->GetFormID(),
+					weapon->GetName(), static_cast<int>(weapon->weaponData.animationType.get()),
+					weapon->GetEquipSlot() ? weapon->GetEquipSlot()->GetFormID() : 0u,
+					static_cast<int>(weapon->GetWeaponType()));
+			}
+			if (auto* process = player->GetActorRuntimeData().currentProcess) {
+				auto* r = process->equippedObjects[RE::AIProcess::Hands::kRight];
+				auto* l = process->equippedObjects[RE::AIProcess::Hands::kLeft];
+				SKSE::log::info("[{}] ai right='{}' left='{}'", a_tag, r ? r->GetName() : "none", l ? l->GetName() : "none");
+			}
 		}
 
 		void Notify(const std::string& a_text)
@@ -358,15 +394,21 @@ namespace THLC
 				gripPending = false;
 				if (a_forceGrip) {
 					MarkWorn(actor, weapon, false);
-					// The animation state is a set of graph variables, and a weapon the engine did
-					// not equip natively never gets them written. Publish the one-handed state that
-					// matches the form's new class so the 1hm behaviour drives the weapon.
-					const auto rightType = static_cast<std::int32_t>(weapon->weaponData.animationType.get());
-					actor->SetGraphVariableInt("iRightHandType", rightType);
-					actor->SetGraphVariableInt("iLeftHandType", 0);
-					actor->SetGraphVariableInt("iLeftHandEquipped", 0);
-					actor->SetGraphVariableInt("iLeftHand", 0);
-					SKSE::log::info("graph variables set: iRightHandType={} left=0", rightType);
+					if (Settings::Get().useBehaviourPatch) {
+						// The behaviour patch owns the stance and the mesh; it only needs the mode.
+						actor->SetGraphVariableInt("iDynamicGripMode", 1);
+						actor->SetGraphVariableInt("iLeftHandEquipped_DG", 0);
+						SKSE::log::info("behaviour patch mode: iDynamicGripMode=1");
+					} else {
+						// The animation state is a set of graph variables, and a weapon the engine
+						// did not equip natively never gets them written.
+						const auto rightType = static_cast<std::int32_t>(weapon->weaponData.animationType.get());
+						actor->SetGraphVariableInt("iRightHandType", rightType);
+						actor->SetGraphVariableInt("iLeftHandType", 0);
+						actor->SetGraphVariableInt("iLeftHandEquipped", 0);
+						actor->SetGraphVariableInt("iLeftHand", 0);
+						SKSE::log::info("graph variables set: iRightHandType={} left=0", rightType);
+					}
 				}
 				if (a_forceGrip) {
 					if (auto* process = actor->GetActorRuntimeData().currentProcess) {
@@ -377,6 +419,9 @@ namespace THLC
 				}
 				if (!a_forceGrip) {
 					weapon->SetEquipSlot(back);
+				}
+				if (!a_forceGrip && Settings::Get().useBehaviourPatch) {
+					actor->SetGraphVariableInt("iDynamicGripMode", 0);
 				}
 				if (!a_forceGrip) {
 					const auto twoHand = static_cast<std::int32_t>(weapon->weaponData.animationType.get());
@@ -405,6 +450,25 @@ namespace THLC
 			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
 
 			gripModeOn = false;
+			if (Settings::Get().useBehaviourPatch && player && weap) {
+				// Mirror of the seamless switch: hand the left entry back and clear the mode.
+				// No equipment calls, so the weapon never leaves the hand.
+				if (auto* process = player->GetActorRuntimeData().currentProcess) {
+					process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
+					process->equippedObjects[RE::AIProcess::Hands::kLeft] = weap;
+				}
+				player->SetGraphVariableInt("iDynamicGripMode", 0);
+				player->SetGraphVariableInt("iRightHandType", 6);
+				player->SetGraphVariableInt("iLeftHandType", 6);
+				player->SetGraphVariableInt("iRightHandEquipped", 6);
+				player->SetGraphVariableInt("iLeftHandEquipped", 6);
+				SKSE::log::info("grip off: {:08X} left hand restored, mode=0", id);
+				LogState("grip off");
+				LogGraph("grip off");
+				Notify("Two-handed stance restored");
+				return true;
+			}
+
 			if (player && weap && player->GetEquippedObject(false) == weap && player->GetEquippedObject(true) != weap) {
 				if (originalAnimType && convertedWeapon == id) {
 					weap->weaponData.animationType = static_cast<RE::WEAPON_TYPE>(originalAnimType);
@@ -488,20 +552,40 @@ namespace THLC
 				return;
 			}
 			g_tracked = weap->GetFormID();
-			// The animation state is derived from the weapon's animation class, and a two-handed
-			// class only has a two-handed slot to look at. Hand the form the one-handed class so
-			// the engine derives 1H idle/attacks for it, then let the equip pass rebuild everything.
-			originalAnimType = static_cast<std::uint8_t>(weap->weaponData.animationType.get());
-			gripType = (originalAnimType == static_cast<std::uint8_t>(RE::WEAPON_TYPE::kTwoHandAxe)) ? 3 : 1;
+			const bool patch = Settings::Get().useBehaviourPatch;
 			gripModeOn = true;
 			convertedWeapon = weap->GetFormID();
-			weap->weaponData.animationType = weap->IsTwoHandedAxe() ? RE::WEAPON_TYPE::kOneHandAxe :
-																	 RE::WEAPON_TYPE::kOneHandSword;
+
+			if (patch) {
+				// Measured from the working implementation: nothing is equipped or unequipped and
+				// the form keeps its two-handed class and slot. Only the left hand's process entry
+				// is dropped, and the animation state is published for the behaviour patch:
+				// iDynamicGripMode=2, right hand type 1, right hand equipped 6. That is why their
+				// switch has no equip animation at all.
+				if (auto* process = player->GetActorRuntimeData().currentProcess) {
+					process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
+					process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
+				}
+				player->SetGraphVariableInt("iDynamicGripMode", 2);
+				player->SetGraphVariableInt("iRightHandType", 1);
+				player->SetGraphVariableInt("iRightHandEquipped", 6);
+				player->SetGraphVariableInt("iLeftHandType", 0);
+				player->SetGraphVariableInt("iLeftHandEquipped", 0);
+				SKSE::log::info("seamless grip: {:08X} left hand released, mode=2, right type=1", convertedWeapon);
+				LogState("grip");
+				LogGraph("grip");
+				return;
+			}
+
+			const bool isAxe = weap->IsTwoHandedAxe();
+			originalAnimType = static_cast<std::uint8_t>(weap->weaponData.animationType.get());
+			gripType = isAxe ? 3 : 1;
+			weap->weaponData.animationType = isAxe ? RE::WEAPON_TYPE::kOneHandAxe : RE::WEAPON_TYPE::kOneHandSword;
 			KeepGripGraphState(12);
 			const bool wasDrawn = player->AsActorState()->IsWeaponDrawn();
 			MoveGrip(player, weap, g_slots.both, g_slots.right, true);
-			SKSE::log::info("grip switch: {:08X} animation type {} -> {}, wasDrawn={}", convertedWeapon,
-				static_cast<int>(originalAnimType), static_cast<int>(weap->weaponData.animationType.get()), wasDrawn);
+			SKSE::log::info("grip switch: {:08X} class {} (patch=0), wasDrawn={}", convertedWeapon,
+				static_cast<int>(weap->weaponData.animationType.get()), wasDrawn);
 			SKSE::GetTaskInterface()->AddTask([wasDrawn] {
 				auto* actor = RE::PlayerCharacter::GetSingleton();
 				if (!actor || !armed) {
@@ -613,6 +697,10 @@ namespace THLC
 					return RE::BSEventNotifyControl::kStop;
 				}
 
+				if (device == 0 && (code == 0x22 || code == 0x2D)) {
+					const char* keyTag = code == 0x22 ? "G" : "X";
+					SKSE::GetTaskInterface()->AddTask([keyTag] { DumpAll(keyTag); });
+				}
 				if (device == settings.toggleDevice && code == settings.toggleKey) {
 					SKSE::GetTaskInterface()->AddTask([] { Toggle(); });
 					continue;

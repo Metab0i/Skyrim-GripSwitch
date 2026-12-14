@@ -117,3 +117,30 @@ the mismatch in one number.
 
 Both reference implementations ship a Nemesis behaviour patch for exactly this (1048 and 3220 graph
 patch files); neither ships a way to do it from a plugin alone. The behaviour layer is not optional.
+
+## 16. What actually works: the measured state from a working implementation
+
+A state dump taken while Dynamic Grip's own toggle (Shift+X) was active in this game:
+
+```
+types=1/0            iRightHandType=1, iLeftHandType=0
+equipped=6/0         iRightHandEquipped=6
+grip=2               iDynamicGripMode=2   (not 1)
+weapon 00013981 'Iron Warhammer' class=6 slot=00013F45 weapType=6
+ai right='Iron Warhammer' left='none'
+```
+
+Reading of that:
+
+- The weapon form is **untouched**: two-handed class 6, equip slot **both hands**.
+- **No equip or unequip call happens at all** — which is why the transition is seamless.
+- Only the left hand's process entry is dropped (`equippedObjects[kLeft] = null`).
+- The animation state is published: mode 2, right-hand type 1, right-hand equipped 6.
+- The generated behaviour patch (1048 files, gated on `iDynamicGripMode`) does the rest.
+
+GripSwitch now reproduces exactly this in `bUseDynamicGripBehaviour=true` mode, and the mirror of it for the way back.
+
+### Fixes that followed
+
+- Our OAR replacement set (vanilla 1hm clips under `2hm_*` names) was **deleted**: it made the grip look vanilla and overrode the user's animation mods. With the behaviour patch in place it is unnecessary.
+- `NotifyAnimationGraph("GripSwitchEvent")` + `"IdleForceDefaultState"` on revert **broke** the two-handed return (unarmed default stance, no attacks). Reverted; the remaining cosmetic issue is that the 2H idle keeps the one-handed-both-hands pose until the next movement or attack.
