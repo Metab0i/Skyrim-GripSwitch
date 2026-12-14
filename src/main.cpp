@@ -451,18 +451,28 @@ namespace THLC
 
 			gripModeOn = false;
 			if (Settings::Get().useBehaviourPatch && player && weap) {
-				// Mirror of the seamless switch: hand the left entry back and clear the mode.
-				// No equipment calls, so the weapon never leaves the hand.
+				// Unequip anything currently held in the left hand (spell/shield/1H) before
+				// returning to two-handed, then restore the exact vanilla 2H state measured
+				// before grip switch: left process slot null, left graph vars 0, right = weapon type.
+				if (auto* leftObj = player->GetEquippedObject(true); leftObj && leftObj != weap && g_slots.ready()) {
+					if (auto* spell = leftObj->As<RE::SpellItem>()) {
+						player->DeselectSpell(spell);
+					} else if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
+						RE::ActorEquipManager::GetSingleton()->UnequipObject(
+							player, bound, nullptr, 1, g_slots.left, false, true, false, false);
+					}
+				}
 				if (auto* process = player->GetActorRuntimeData().currentProcess) {
 					process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
-					process->equippedObjects[RE::AIProcess::Hands::kLeft] = weap;
+					process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
 				}
+				const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
 				player->SetGraphVariableInt("iDynamicGripMode", 0);
-				player->SetGraphVariableInt("iRightHandType", 6);
-				player->SetGraphVariableInt("iLeftHandType", 6);
-				player->SetGraphVariableInt("iRightHandEquipped", 6);
-				player->SetGraphVariableInt("iLeftHandEquipped", 6);
-				SKSE::log::info("grip off: {:08X} left hand restored, mode=0", id);
+				player->SetGraphVariableInt("iRightHandType", twoHand);
+				player->SetGraphVariableInt("iLeftHandType", 0);
+				player->SetGraphVariableInt("iRightHandEquipped", twoHand);
+				player->SetGraphVariableInt("iLeftHandEquipped", 0);
+				SKSE::log::info("grip off: {:08X} restored to 2H (type={}), mode=0", id, twoHand);
 				LogState("grip off");
 				LogGraph("grip off");
 				Notify("Two-handed stance restored");
@@ -562,16 +572,17 @@ namespace THLC
 				// is dropped, and the animation state is published for the behaviour patch:
 				// iDynamicGripMode=2, right hand type 1, right hand equipped 6. That is why their
 				// switch has no equip animation at all.
+				const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
 				if (auto* process = player->GetActorRuntimeData().currentProcess) {
 					process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
 					process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
 				}
 				player->SetGraphVariableInt("iDynamicGripMode", 2);
 				player->SetGraphVariableInt("iRightHandType", 1);
-				player->SetGraphVariableInt("iRightHandEquipped", 6);
+				player->SetGraphVariableInt("iRightHandEquipped", twoHand);
 				player->SetGraphVariableInt("iLeftHandType", 0);
 				player->SetGraphVariableInt("iLeftHandEquipped", 0);
-				SKSE::log::info("seamless grip: {:08X} left hand released, mode=2, right type=1", convertedWeapon);
+				SKSE::log::info("seamless grip: {:08X} left hand released, mode=2, right type=1, equipped={}", convertedWeapon, twoHand);
 				LogState("grip");
 				LogGraph("grip");
 				return;
