@@ -1,0 +1,13 @@
+{
+  "name": "One-handed grip",
+  "description": "Serves one-handed clips while a two-handed weapon is held in the right hand and the left hand is empty.",
+  "priority": 90000,
+  "conditions": [
+    {
+      "condition": "IsEquippedType",
+      "requiredVersion": "1.0.0.0",
+      "Type": { "value": 0.0 },
+      "Left hand": true
+    }
+  ]
+}

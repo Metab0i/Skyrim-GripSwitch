@@ -1,0 +1,50 @@
+# GripSwitch — methods tried, results, lessons
+
+Goal: on a key press, move a two-handed weapon into the right hand, keep it drawn and visible,
+free the left hand, and make stance/swing look one-handed.
+
+State layers, because every failure so far is a disagreement between them:
+
+1. **Form** (`TESObjectWEAP`): `weaponData.animationType`, `equipSlot`.
+2. **Actor equip state**: `AIProcess::equippedObjects[Right/Left]`, inventory entries, `ExtraWorn`.
+3. **Animation state**: graph variables `iRightHandType`, `iLeftHandType`, equipped flags.
+4. **Render state**: the weapon's 3D node in the hand (biped object).
+
+## Attempts
+
+| # | Method | Changed | Observed | Lesson |
+|---|---|---|---|---|
+| 1 | Mutate `animationType` (6→3) + `SetEquipSlot(right)`, no equip | form only | 2H run animation, no swing, weapon on back | The animation state is not re-derived from the form. Editing metadata does nothing without an equip pass. Also mutates a shared record: every Iron Warhammer in the game. |
+| 2 | Unequip(both) + equip(right), same frame, `applyNow=true`, `extra=nullptr` | state (right-only) | fists idle, 2H attack, no model | Without a worn `ExtraDataList` the item lands in the hand slot but no worn marker is set, so body/animation treat the hand as empty. |
+| 3 | Same as 2, with worn extra resolved from `GetEquippedEntryData` | state | right hand + left empty, `drawn=true`, graph still `6/6`, no model | Engine bookkeeping is correct; the weapon node and animation state are not. |
+| 4 | Deferred re-draw (`SetWeaponMagicDrawn(true)`, `DrawWeaponMagicHands(true)`, 4 frames) | nothing | already `drawn=true`, no change | Drawn state is not the missing piece. |
+| 5 | OAR set: 160 vanilla 1hm clips served under `2hm_*` names (3P + 1P), condition `IsEquippedType(Type=0, Left hand=true)` | animation content | no visible change | Either the engine is playing a non-2hm family in this state, or the pose is wrong for a different reason (no weapon node). Does not distinguish which. |
+| 6 | Queued swap (`queueEquip=true, applyNow=false`) with transient slot override | state | weapon fully unequipped | Queued work outlives the slot override; the reference mod's own comment says exactly this. Queued is unusable with a transient slot. |
+| 7 | Two-phase: unequip frame N, equip frame N+1, `applyNow=true`, worn extra, transient slot per call | state | **untested** | Hypothesis: same-frame unequip+equip is coalesced into a slot edit, so the engine never runs a full equip (worn state, weapon node, animation state). |
+
+## Reference implementation findings (Dynamic Two-Handed, github.com/vinymayan/Dynamic-Grip-NPC)
+
+- Never mutates `animationType`. Handedness for the *look* comes from OAR condition types they ship.
+- Hooks are **`write_call` trampolines inside** the engine routines, not detours at their entry:
+  `RELOCATION_ID(37938)` + `0xe5` (SE) / `0x170` (AE) for equip, `RELOCATION_ID(37945)` + `0x138` / `0x1b9` for unequip.
+  Their thunk intercepts the *inner apply call*, so the engine's own pipeline continues with the rewritten slot.
+- Transient slot: `weapon->SetEquipSlot(slot)` → original call → `SetEquipSlot(originalSlot)`.
+- Flags: equip `queue=false, force=false, sounds=true, applyNow=true`; unequip `queue=false, force=true, sounds=true, applyNow=true`.
+- They resolve a worn `ExtraDataList` per hand and pass it to both halves.
+- No draw calls anywhere in their mod.
+- Inventory equips of a 2H weapon land visibly in one hand for them; a hotkey toggle exists only via their optional Input Manager.
+
+## Open hypotheses, cheapest next
+
+1. **H1 (two-frame split, attempt 7):** a fresh equip pass builds the node where a coalesced one does not. One build, already written. Cheapest.
+2. **H2 (biped slot):** a 2H weapon's biped slot is "both hands", so an entry in the right-hand equip slot may never attach a model. Test by keeping the form's slot at `right` for a few seconds after the equip instead of restoring immediately.
+3. **H3 (clip family):** the engine may play the unarmed family (`mt_*`) in this state, not `2hm_*`; the OAR set then has nothing to replace. Test by adding an OAR submod for `mt_idle`/`mt_walkforward`/`mt_runforward`/`mt_attack*` under the same condition and seeing which one changes the pose.
+4. **H4 (interception point):** replicate the reference's `write_call` patch so our slot change is seen as the pipeline's own request. Most faithful, most work.
+
+## Environment facts worth keeping
+
+- OAR 3.2.1, SKSE Menu Framework installed on the AI dev profile; Item Stacking Tweaks not installed.
+- OAR reads replacer mods only at startup.
+- `IsEquippedType` evaluates `Actor::GetEquippedObject(left)`; a native 2H weapon reports the weapon in *both* views, our grip reports the left hand empty.
+- Crash pattern seen twice: a stall/freeze inside `d3d11`/CommunityShaders render hooks, no CrashLogger report; unrelated to equip code as far as the stacks show.
+- Log: `Documents\My Games\Skyrim Special Edition\SKSE\GripSwitch.log`.

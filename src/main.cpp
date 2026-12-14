@@ -172,6 +172,16 @@ namespace THLC
 		}
 
 		std::atomic<RE::FormID> armed{};
+		// Set while the grip switch itself unequips/re-equips the weapon: the equip events that
+		// produces must not be mistaken for the player putting the weapon away.
+		std::atomic<bool> rebuilding{};
+		std::atomic<std::uint64_t> suppressUntil{};
+
+		std::uint64_t NowMs()
+		{
+			return static_cast<std::uint64_t>(
+				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+		}
 
 		void DumpState(const char* a_tag)
 		{
@@ -191,8 +201,99 @@ namespace THLC
 		using EquipObjectFn = void (*)(RE::ActorEquipManager*, RE::Actor*, RE::TESBoundObject*, RE::ExtraDataList*,
 			std::uint32_t, const RE::BGSEquipSlot*, bool, bool, bool, bool);
 		EquipObjectFn equipObject{};
-		std::uint8_t originalAnimType{};
-		RE::FormID convertedWeapon{};
+
+		// The equip that ends with the weapon in one hand also ends the drawn state, and a draw
+		// issued in that same frame is dropped because the new equip has not settled yet. Retry
+		// across frames until the engine takes it.
+		void RetryDraw(int a_attempts)
+		{
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (!player || !armed) {
+				return;
+			}
+			auto* state = player->AsActorState();
+			if (!state || state->IsWeaponDrawn()) {
+				SKSE::log::info("redraw settled after {} retries", a_attempts);
+				return;
+			}
+
+			player->SetWeaponMagicDrawn(true);
+			if (!state->IsWeaponDrawn()) {
+				player->DrawWeaponMagicHands(true);
+			}
+			SKSE::log::info("redraw retry {}: drawn={}", a_attempts, state->IsWeaponDrawn());
+			if (a_attempts > 0) {
+				SKSE::GetTaskInterface()->AddTask([a_attempts] { RetryDraw(a_attempts - 1); });
+			}
+		}
+
+		// The equip manager needs the inventory instance that carries the worn marker: with a null
+		// extra the item lands in the hand but the body and the animation state still treat the
+		// hand as empty.
+		RE::ExtraDataList* WornExtra(RE::Actor* a_actor, RE::TESObjectWEAP* a_weap)
+		{
+			for (const bool left : { false, true }) {
+				auto* entry = a_actor->GetEquippedEntryData(left);
+				if (!entry || entry->object != a_weap || !entry->extraLists) {
+					continue;
+				}
+				for (auto* list : *entry->extraLists) {
+					if (!list) continue;
+					if (left ? list->HasType<RE::ExtraWornLeft>() : list->HasType<RE::ExtraWorn>()) {
+						return list;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		// Grip change in two engine passes. The unequip and the equip must not share a frame: the
+		// engine coalesces a same-frame unequip+equip into a slot edit, which updates the inventory
+		// entry but never builds the worn state, the weapon node or the animation state. Each pass
+		// keeps the form's declared slot overridden only for the duration of its own call.
+		bool MoveGrip(RE::Actor* a_actor, RE::TESObjectWEAP* a_weap, RE::BGSEquipSlot* a_from, RE::BGSEquipSlot* a_to)
+		{
+			auto* manager = RE::ActorEquipManager::GetSingleton();
+			if (!manager || !a_actor || !a_weap || !a_from || !a_to) {
+				return false;
+			}
+
+			auto* extra = WornExtra(a_actor, a_weap);
+			auto* declared = a_weap->GetEquipSlot();
+			const auto weaponId = a_weap->GetFormID();
+			const auto toId = a_to->GetFormID();
+			const auto declaredId = declared ? declared->GetFormID() : 0;
+
+			rebuilding = true;
+			a_weap->SetEquipSlot(a_from);
+			manager->UnequipObject(a_actor, a_weap, extra, 1, a_from, false, true, true, true);
+			a_weap->SetEquipSlot(declared);
+			SKSE::log::info("unequipped {:08X} from {:08X}, equip pass queued for next frame", weaponId,
+				a_from->GetFormID());
+
+			SKSE::GetTaskInterface()->AddTask([weaponId, toId, declaredId] {
+				auto* actor = RE::PlayerCharacter::GetSingleton();
+				auto* mgr = RE::ActorEquipManager::GetSingleton();
+				auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weaponId);
+				auto* to = RE::TESForm::LookupByID<RE::BGSEquipSlot>(toId);
+				auto* back = RE::TESForm::LookupByID<RE::BGSEquipSlot>(declaredId);
+				if (!actor || !mgr || !weapon || !to) {
+					rebuilding = false;
+					return;
+				}
+				auto* worn = WornExtra(actor, weapon);
+				weapon->SetEquipSlot(to);
+				mgr->EquipObject(actor, weapon, worn, 1, to, false, false, true, true);
+				weapon->SetEquipSlot(back);
+				rebuilding = false;
+				suppressUntil = NowMs() + 1500;
+				SKSE::log::info("equipped {:08X} into {:08X} extra={}", weaponId, toId,
+					static_cast<const void*>(worn));
+				LogState("equip pass");
+				LogGraph("equip pass");
+			});
+			return true;
+		}
 
 		bool Revert(const char* a_reason)
 		{
@@ -203,35 +304,19 @@ namespace THLC
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			const auto id = std::exchange(g_tracked, 0u);
 			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
-			if (weap) {
-				if (originalAnimType && convertedWeapon == id) {
-					weap->SetEquipSlot(g_slots.both);
-					weap->weaponData.animationType = static_cast<RE::WEAPON_TYPE>(originalAnimType);
-					SKSE::log::info("animation type restored to {}", static_cast<int>(originalAnimType));
-					originalAnimType = 0;
-					convertedWeapon = 0;
-				}
-				SKSE::log::info("reverted {:08X} to BothHands ({})", id, a_reason);
-			}
 
-			if (player && weap) {
-				if (player->GetEquippedObject(false) != weap) {
-					LogState("revert");
-					LogGraph("post-revert");
-					Notify("Two-handed stance restored");
-					return true;
-				}
+			if (player && weap && player->GetEquippedObject(false) == weap && player->GetEquippedObject(true) != weap) {
 				auto* leftObj = player->GetEquippedObject(true);
-				if (leftObj && leftObj != weap && g_slots.ready()) {
+				if (leftObj && g_slots.ready()) {
 					if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
 						RE::ActorEquipManager::GetSingleton()->UnequipObject(
-							player, bound, nullptr, 1, g_slots.left, false, true, false, true);
+							player, bound, nullptr, 1, g_slots.left, false, true, true, true);
 					}
 				}
-				if (!player->GetEquippedObject(true) && player->GetEquippedObject(false) == weap) {
-					RE::ActorEquipManager::GetSingleton()->EquipObject(player, weap, nullptr, 1, g_slots.both, false, true, false, true);
-				}
+				MoveGrip(player, weap, g_slots.right, g_slots.both);
 			}
+
+			SKSE::log::info("reverted {:08X} to BothHands ({})", id, a_reason);
 			LogState("revert");
 			LogGraph("post-revert");
 			Notify("Two-handed stance restored");
@@ -295,34 +380,21 @@ namespace THLC
 			if (!weap || player->GetEquippedObject(false) != weap || weap->GetEquipSlot() != g_slots.both) {
 				return;
 			}
-			// A two-handed weapon is handed to the one-handed animation class: the engine then treats
-			// it as a one-handed weapon in every layer (idle, attacks, blocking, left-hand use).
-			originalAnimType = static_cast<std::uint8_t>(weap->weaponData.animationType.get());
-			if (weap->IsTwoHandedAxe()) {
-				weap->weaponData.animationType = RE::WEAPON_TYPE::kOneHandAxe;
-			} else if (weap->IsTwoHandedSword()) {
-				weap->weaponData.animationType = RE::WEAPON_TYPE::kOneHandSword;
-			}
-			weap->SetEquipSlot(g_slots.right);
 			g_tracked = weap->GetFormID();
-			convertedWeapon = g_tracked;
-			SKSE::log::info("switched {:08X} '{}' to RightHand slot, animation type {} -> {}", g_tracked, weap->GetName(),
-				static_cast<int>(originalAnimType), static_cast<int>(weap->weaponData.animationType.get()));
-
-			auto* leftObj = player->GetEquippedObject(true);
-			if (leftObj == static_cast<RE::TESForm*>(weap)) {
-				// Clearing the process pointer alone leaves the inventory's left equip entry behind.
-				RE::ActorEquipManager::GetSingleton()->UnequipObject(
-					player, weap, nullptr, 1, g_slots.left, false, true, false, false);
-				// After a previous revert the mirror can exist without a left inventory entry.
-				if (g_tracked && player->GetEquippedObject(false) == weap && player->GetEquippedObject(true) == weap) {
-					player->GetActorRuntimeData().currentProcess->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
-				}
-				if (!g_tracked || player->GetEquippedObject(false) != weap || player->GetEquippedObject(true)) {
-					Revert("left slot unavailable");
+			const bool wasDrawn = player->AsActorState()->IsWeaponDrawn();
+			MoveGrip(player, weap, g_slots.both, g_slots.right);
+			SKSE::log::info("queued the grip switch, wasDrawn={}", wasDrawn);
+			SKSE::GetTaskInterface()->AddTask([wasDrawn] {
+				auto* actor = RE::PlayerCharacter::GetSingleton();
+				if (!actor || !armed) {
 					return;
 				}
-			}
+				LogState("queued+1");
+				LogGraph("queued+1");
+				if (wasDrawn) {
+					RetryDraw(4);
+				}
+			});
 		}
 
 		void OnObject(RE::ActorEquipManager* manager, RE::Actor* actor, RE::TESBoundObject* object, RE::ExtraDataList* extra,
@@ -395,7 +467,7 @@ namespace THLC
 					continue;
 				}
 
-				if (settings.autoRevertOnSheathe && armed) {
+				if (settings.autoRevertOnSheathe && armed && !rebuilding && NowMs() >= suppressUntil.load()) {
 					SKSE::GetTaskInterface()->AddTask([] {
 						auto* player = RE::PlayerCharacter::GetSingleton();
 						if (player && !player->AsActorState()->IsWeaponDrawn()) Disable("sheathed");
@@ -431,6 +503,7 @@ namespace THLC
 				SKSE::GetTaskInterface()->AddTask([] {
 					auto* actor = RE::PlayerCharacter::GetSingleton();
 					if (!armed || !actor) return;
+					if (rebuilding || NowMs() < suppressUntil.load()) return;
 					auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(armed.load());
 					if (!weapon) return;
 					if (actor->GetEquippedObject(false) == weapon || actor->GetEquippedObject(true) == weapon) return;
