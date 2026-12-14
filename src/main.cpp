@@ -275,7 +275,7 @@ namespace THLC
 			SKSE::log::info("unequipped {:08X} from {:08X}, equip pass queued for next frame", weaponId,
 				a_from->GetFormID());
 
-			SKSE::GetTaskInterface()->AddTask([weaponId, equipAsId, declaredId, a_forceGrip] {
+			SKSE::GetTaskInterface()->AddTask([weaponId, equipAsId, declaredId, a_forceGrip, extra] {
 				auto* actor = RE::PlayerCharacter::GetSingleton();
 				auto* mgr = RE::ActorEquipManager::GetSingleton();
 				auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weaponId);
@@ -285,12 +285,15 @@ namespace THLC
 					rebuilding = false;
 					return;
 				}
-				auto* worn = WornExtra(actor, weapon);
+				// The worn marker is gone after the unequip, but the inventory instance is still the
+				// one the engine should put back on: carrying it over gives the equip a real target
+				// instead of a bare stack.
+				auto* used = extra ? extra : WornExtra(actor, weapon);
 				weapon->SetEquipSlot(equipAs);
 				// While the grip mode is on, the form keeps declaring the hand it is in: the engine
 				// reads that slot again after the equip, when it builds the weapon node.
 				gripPending = a_forceGrip;
-				mgr->EquipObject(actor, weapon, worn, 1, equipAs, false, false, true, true);
+				mgr->EquipObject(actor, weapon, used, 1, equipAs, false, false, true, true);
 				gripPending = false;
 				if (!a_forceGrip) {
 					weapon->SetEquipSlot(back);
@@ -298,7 +301,7 @@ namespace THLC
 				rebuilding = false;
 				suppressUntil = NowMs() + 1500;
 				SKSE::log::info("equip pass done {:08X} as {:08X} extra={}", weaponId, equipAsId,
-					static_cast<const void*>(worn));
+					static_cast<const void*>(used));
 				LogState("equip pass");
 				LogGraph("equip pass");
 			});

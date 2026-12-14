@@ -58,3 +58,8 @@ State layers, because every failure so far is a disagreement between them:
 
 Observed signature of the "class mismatch" state (attempts 7 and 8), worth recognising again:
 unarmed idle, 2H swings, left hand free, `get_equipped_items` reporting right-hand-only.
+| 10 | Attempt 9 fixed to carry the inventory instance: the extra captured before the unequip is passed to the equip pass (the worn marker is gone by then, so `WornExtra` returns null and the equip lands on a bare stack) | form + state | **untested** | The equip pass had been running with `extra=0`, i.e. the same defect as attempt 2, which is why the weapon stayed on the back while the class change already produced a 1H stance. |
+
+Signature of attempt 9 (class change works, equip does not): 1H stance, equip animation plays, weapon on the back, swings hit nothing, log `equip pass done ... extra=0x0`.
+
+Ancillary: `bAlwaysActive=1` is already in `Skyrim.ini`, so alt-tab freezes are not the pause-on-focus case; they remain consistent with the CommunityShaders d3d11 device handling seen in the earlier stacks.
