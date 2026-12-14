@@ -217,6 +217,20 @@ namespace THLC
 
 		// The visible part of a bound weapon is its FX form, and only the bound effect's own equip
 		// attaches it. Find the spell that summons this weapon so the summon can be run again.
+		RE::TESObjectWEAP* FindBoundWeapon(RE::SpellItem* a_spell)
+		{
+			if (!a_spell) return nullptr;
+			for (auto* effect : a_spell->effects) {
+				auto* base = effect ? effect->baseEffect : nullptr;
+				if (base && base->HasArchetype(RE::EffectArchetypes::ArchetypeID::kBoundWeapon)) {
+					if (auto* weapon = base->data.associatedForm ? base->data.associatedForm->As<RE::TESObjectWEAP>() : nullptr) {
+						return weapon;
+					}
+				}
+			}
+			return nullptr;
+		}
+
 		RE::SpellItem* FindBoundSpell(RE::TESBoundObject* a_weapon)
 		{
 			auto* data = RE::TESDataHandler::GetSingleton();
@@ -272,6 +286,7 @@ namespace THLC
 		bool internal{};
 		bool forceRecast{};
 		std::uint8_t originalAnimType{};
+		RE::FormID convertedWeapon{};
 
 		bool Revert(const char* a_reason)
 		{
@@ -283,11 +298,12 @@ namespace THLC
 			const auto id = std::exchange(g_tracked, 0u);
 			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
 			if (weap) {
-				weap->SetEquipSlot(g_slots.both);
-				if (originalAnimType) {
+				if (originalAnimType && convertedWeapon == id) {
+					weap->SetEquipSlot(g_slots.both);
 					weap->weaponData.animationType = static_cast<RE::WEAPON_TYPE>(originalAnimType);
 					SKSE::log::info("animation type restored to {}", static_cast<int>(originalAnimType));
 					originalAnimType = 0;
+					convertedWeapon = 0;
 				}
 				SKSE::log::info("reverted {:08X} to BothHands ({})", id, a_reason);
 			}
@@ -407,17 +423,22 @@ namespace THLC
 				Notify("No weapon in the right hand");
 				return true;
 			}
-			if (!weap->IsTwoHandedSword() && !weap->IsTwoHandedAxe()) {
+			const bool convertedBound = weap->IsBound() && convertedWeapon == weap->GetFormID();
+			if (!convertedBound && !weap->IsTwoHandedSword() && !weap->IsTwoHandedAxe()) {
 				Notify("Only two-handed swords and axes can switch stance");
 				return true;
 			}
-			if (weap->GetEquipSlot() != g_slots.both) {
+			if (!convertedBound && weap->GetEquipSlot() != g_slots.both) {
 				Notify("Weapon is already in a one-handed stance");
 				return true;
 			}
 
 			armed = weap->GetFormID();
-			PrepareLeft(player);
+			if (convertedBound) {
+				g_tracked = weap->GetFormID();
+			} else {
+				PrepareLeft(player);
+			}
 			Notify("Left casting enabled: select a left-hand spell");
 			return true;
 		}
@@ -516,6 +537,18 @@ namespace THLC
 				// A right-hand spell replaces the weapon; drop the mode instead of leaving the summon
 				// and a spell sharing one hand.
 				Disable("right hand casts");
+			}
+			if (player == RE::PlayerCharacter::GetSingleton() && spell) {
+				if (auto* weapon = FindBoundWeapon(spell); weapon && (weapon->IsTwoHandedAxe() || weapon->IsTwoHandedSword())) {
+					// Convert before the spell is ever cast, so the summon's own equip puts the
+					// weapon in the right hand only: no left entry, and its FX is never at risk.
+					originalAnimType = static_cast<std::uint8_t>(weapon->weaponData.animationType.get());
+					convertedWeapon = weapon->GetFormID();
+					weapon->weaponData.animationType = weapon->IsTwoHandedAxe() ? RE::WEAPON_TYPE::kOneHandAxe : RE::WEAPON_TYPE::kOneHandSword;
+					weapon->SetEquipSlot(g_slots.right);
+					SKSE::log::info("bound {:08X}: animation type {} -> 1H, right hand only (spell {:08X})",
+						convertedWeapon, static_cast<int>(originalAnimType), spell->GetFormID());
+				}
 			}
 			const bool leftSpell = slot && g_slots.ready() && slot->GetFormID() == g_slots.left->GetFormID();
 			equipSpell(manager, player, spell, slot);
@@ -635,6 +668,24 @@ namespace THLC
 
 				if (code == 0x43) { // F9: dump every state layer into the log
 					SKSE::GetTaskInterface()->AddTask([] { DumpState("f9"); });
+					continue;
+				}
+				if (device == 0 && code == 0x3F) { // F6: dispel the tracked summon effect (dev spike)
+					SKSE::GetTaskInterface()->AddTask([] {
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						auto* weapon = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
+						if (!player || !weapon) {
+							SKSE::log::warn("F6: nothing tracked");
+							return;
+						}
+						if (auto* spell = FindBoundSpell(weapon)) {
+							RE::BSPointerHandle<RE::Actor> caster;
+							player->DispelEffect(spell, caster);
+							SKSE::log::info("F6: dispelled {:08X}", spell->GetFormID());
+						} else {
+							SKSE::log::warn("F6: no summon spell for {:08X}", g_tracked);
+						}
+					});
 					continue;
 				}
 				if (device == 0 && (code == 0x41 || code == 0x42)) { // F7/F8: real left/right mouse click
