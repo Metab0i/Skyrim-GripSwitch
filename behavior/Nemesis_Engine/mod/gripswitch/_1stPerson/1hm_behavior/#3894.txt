@@ -1,0 +1,26 @@
+		<hkobject name="#3894" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#3908</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">SneakIdleMSG</hkparam>
+			<hkparam name="generators" numelements="12">
+				#3895
+				#3895
+				#3895
+				#3895
+				#3895
+<!-- MOD_CODE ~gripswitch~ OPEN -->
+				#gripswitch$79
+				#gripswitch$82
+<!-- ORIGINAL -->
+				#3904
+				#3900
+<!-- CLOSE -->
+				#3896
+				#3895
+				#3895
+				#3895
+				#3895
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

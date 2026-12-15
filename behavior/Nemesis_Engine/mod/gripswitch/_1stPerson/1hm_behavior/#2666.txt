@@ -1,0 +1,21 @@
+		<hkobject name="#2666" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#2673</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">Weap_SneakAttackPowerLft_MSG</hkparam>
+			<hkparam name="generators" numelements="7">
+				#2670
+				#2670
+				#2670
+				#2670
+				#2670
+<!-- MOD_CODE ~gripswitch~ OPEN -->
+				#gripswitch$19
+				#gripswitch$19
+<!-- ORIGINAL -->
+				#2667
+				#2667
+<!-- CLOSE -->
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

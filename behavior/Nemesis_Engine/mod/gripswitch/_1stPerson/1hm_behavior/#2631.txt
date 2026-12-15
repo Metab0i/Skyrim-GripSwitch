@@ -1,0 +1,21 @@
+		<hkobject name="#2631" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#2630</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">AttackForwardSprintMSG</hkparam>
+			<hkparam name="generators" numelements="7">
+				#2629
+				#2629
+				#2629
+				#2629
+				#2629
+<!-- MOD_CODE ~gripswitch~ OPEN -->
+				#gripswitch$4
+				#gripswitch$7
+<!-- ORIGINAL -->
+				#2626
+				#2624
+<!-- CLOSE -->
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

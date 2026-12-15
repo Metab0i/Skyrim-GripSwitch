@@ -1,0 +1,21 @@
+		<hkobject name="#4358" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#4357</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">MeleeRecoilLarge_RHTypeMSG</hkparam>
+			<hkparam name="generators" numelements="7">
+				#4356
+				#4354
+				#4354
+				#4354
+				#4354
+<!-- MOD_CODE ~gripswitch~ OPEN -->
+				#gripswitch$85
+				#gripswitch$85
+<!-- ORIGINAL -->
+				#4352
+				#4352
+<!-- CLOSE -->
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

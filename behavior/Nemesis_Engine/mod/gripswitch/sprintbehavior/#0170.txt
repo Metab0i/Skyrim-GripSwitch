@@ -1,0 +1,27 @@
+		<hkobject name="#0170" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#0169</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">SprintRightSideManualSelectorGenerator</hkparam>
+			<hkparam name="generators" numelements="13">
+				#0095
+				#0112
+				#0112
+				#0112
+				#0112
+<!-- MOD_CODE ~gripswitch~ OPEN -->
+				#gripswitch$4
+				#gripswitch$7
+<!-- ORIGINAL -->
+				#0110
+				#0108
+<!-- CLOSE -->
+				#0106
+				#0105
+				#0103
+				#0101
+				#0101
+				#0100
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

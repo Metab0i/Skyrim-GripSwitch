@@ -1,0 +1,23 @@
+		<hkobject name="#1607" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#1628</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">Weap_UnequipManualSelectorGenerator</hkparam>
+			<hkparam name="generators" numelements="9">
+				#1622
+				#1620
+				#1618
+				#1616
+				#1614
+<!-- MOD_CODE ~gripswitch~ OPEN -->
+				#gripswitch$4
+				#gripswitch$4
+<!-- ORIGINAL -->
+				#1612
+				#1612
+<!-- CLOSE -->
+				#1610
+				#1608
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

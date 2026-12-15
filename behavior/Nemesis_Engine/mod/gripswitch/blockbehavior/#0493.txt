@@ -1,0 +1,26 @@
+		<hkobject name="#0493" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#0864</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">Shd_Locomotion_MSG</hkparam>
+			<hkparam name="generators" numelements="12">
+				#0494
+				#0494
+				#0494
+				#0494
+				#0494
+<!-- MOD_CODE ~gripswitch~ OPEN -->
+				#gripswitch$4
+				#gripswitch$4
+<!-- ORIGINAL -->
+				#0735
+				#0735
+<!-- CLOSE -->
+				#0609
+				#0494
+				#0494
+				#0494
+				#0494
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>

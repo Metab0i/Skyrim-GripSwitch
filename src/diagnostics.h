@@ -77,13 +77,9 @@ namespace GripSwitch::Diag
 
 		LogState(a_tag, a_tracked);
 		LogGraph(a_tag);
-		SKSE::log::info("[{}] grip={} leftEqDG={} iLeftHand={} iRightHand={} eqDG={}",
+		SKSE::log::info("[{}] iGripSwitchMode={}",
 			a_tag,
-			GraphInt(player, "iDynamicGripMode"),
-			GraphInt(player, "iLeftHandEquipped_DG"),
-			GraphInt(player, "iLeftHand"),
-			GraphInt(player, "iRightHand"),
-			GraphInt(player, "Equipped_DG"));
+			GraphInt(player, "iGripSwitchMode"));
 
 		if (auto* right = player->GetEquippedObject(false)) {
 			if (auto* weapon = right->As<RE::TESObjectWEAP>()) {
@@ -136,4 +132,46 @@ namespace GripSwitch::Diag
 		if (!IsEnabled()) return;
 		SKSE::log::info("{}", std::format(a_fmt, std::forward<Args>(a_args)...));
 	}
+
+	class AnimEventSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
+	{
+	public:
+		static AnimEventSink* GetSingleton()
+		{
+			static AnimEventSink s;
+			return &s;
+		}
+
+		RE::BSEventNotifyControl ProcessEvent(
+			const RE::BSAnimationGraphEvent* a_event,
+			RE::BSTEventSource<RE::BSAnimationGraphEvent>*) override
+		{
+			if (!IsEnabled() || !a_event || !a_event->tag.data()) {
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			const std::string_view tag{ a_event->tag.data(), a_event->tag.size() };
+			if (tag.find("attack") != std::string_view::npos ||
+				tag.find("Attack") != std::string_view::npos ||
+				tag.find("GripSwitch") != std::string_view::npos ||
+				tag.find("Move") != std::string_view::npos ||
+				tag.find("Idle") != std::string_view::npos ||
+				tag.find("weapon") != std::string_view::npos ||
+				tag.find("Weapon") != std::string_view::npos ||
+				tag.find("HitFrame") != std::string_view::npos ||
+				tag.find("block") != std::string_view::npos) {
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				std::int32_t rt = -1, re = -1, lt = -1, gm = -1, st = -1;
+				if (player) {
+					player->GetGraphVariableInt("iRightHandType", rt);
+					player->GetGraphVariableInt("iRightHandEquipped", re);
+					player->GetGraphVariableInt("iLeftHandType", lt);
+					player->GetGraphVariableInt("iGripSwitchMode", gm);
+					player->GetGraphVariableInt("iState", st);
+				}
+				SKSE::log::info("[anim] '{}' rt={} re={} lt={} mode={} iState={}",
+					tag, rt, re, lt, gm, st);
+			}
+			return RE::BSEventNotifyControl::kContinue;
+		}
+	};
 }

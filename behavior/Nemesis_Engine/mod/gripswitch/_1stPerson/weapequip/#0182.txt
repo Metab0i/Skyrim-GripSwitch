@@ -1,0 +1,27 @@
+		<hkobject name="#0182" class="hkbManualSelectorGenerator" signature="0xd932fab8">
+			<hkparam name="variableBindingSet">#0181</hkparam>
+			<hkparam name="userData">0</hkparam>
+			<hkparam name="name">WeapForceEquip_LocomotionMSG</hkparam>
+			<hkparam name="generators" numelements="13">
+				#0137
+				#0180
+				#0180
+				#0180
+				#0180
+<!-- MOD_CODE ~gripswitch~ OPEN -->
+				#gripswitch$19
+				#gripswitch$19
+<!-- ORIGINAL -->
+				#0061
+				#0061
+<!-- CLOSE -->
+				#0132
+				#0061
+				#0061
+				#0061
+				#0061
+				#0061
+			</hkparam>
+			<hkparam name="selectedGeneratorIndex">0</hkparam>
+			<hkparam name="currentGeneratorIndex">0</hkparam>
+		</hkobject>
