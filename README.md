@@ -9,10 +9,12 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 ## Features
 
 - **Seamless 2H ↔ 1H toggle** (default key: `G`, rebindable) with no equip/sheathe animation.
-- **Full left-hand support** in 1H mode: equip and cast spells, summon 1H bound weapons, or use shields/torches while keeping the 2H weapon in the right hand.
-- **Bound 2H weapon support**: toggle grip on Bound Battleaxe (and modded `BoundItemEffect` 2H weapons), cast spells in the left hand without dispelling, recast cleanly without stacking effects, and dispel on sheathe.
-- **Modded animation support**: uses your installed OAR/DAR 1H weapon idle and combat animations automatically.
-- **Save persistence**: remembers 1H grip state across saves/loads via SKSE cosave serialization.
+- **Full left-hand support** in 1H mode: equip and cast spells, dual-wield off-hand weapons, summon 1H bound weapons, or use shields/torches while keeping the 2H weapon in the right hand.
+- **Zero NPC impact**: never persistently modifies `TESObjectWEAP` forms, so NPCs sharing the same weapon are unaffected.
+- **Preserved 2H swing speed & 1H blocking**: keeps the weapon's original 2H swing speed in 1H grip, supports blocking/bashing with an empty left hand, and repositions the sheathed weapon to the hip in 1H mode (back in 2H).
+- **Bound 2H weapon support**: toggle grip on Bound Battleaxe (and modded `BoundItemEffect` 2H weapons), cast spells or block in 1H mode without dispelling, recast cleanly without stacking effects, and dispel on sheathe.
+- **Modded animation support**: uses your installed OAR 1H weapon idle and combat animations automatically (player-only).
+- **Remembered grip & save persistence**: optionally remembers 1H grip per physical weapon across unequip/re-equip and saves/loads via SKSE cosave serialization (bound weapons are excluded).
 - **In-game settings**: configurable via SKSE Menu Framework or `Data/SKSE/Plugins/GripSwitch.ini`, including toggleable debug logging (`bDebugLogging=true` + `F4` state dump).
 
 ## Requirements
@@ -36,16 +38,20 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 iToggleKey = 34
 iToggleDevice = 0
 bShowNotification = true
+bRememberWeaponGrip = true
 bDebugLogging = false
 ```
 
 ## How It Works
 
-When toggling a two-handed weapon to one-handed grip, GripSwitch updates state in place instead of unequipping/re-equipping:
+When toggling a two-handed weapon to one-handed grip, GripSwitch updates player state in place without unequipping/re-equipping and without persistently mutating `TESObjectWEAP`:
 
-1. **Behavior graph**: sets `iGripSwitchMode = 1` and notifies `GripSwitchEvent` (driven by the included `GripSwitch` Nemesis behavior patch) while updating hand graph variables so the weapon stays in the right hand with full 1H idle, locomotion, block, and attack animations without triggering an equip animation.
-2. **Weapon & process slots**: temporarily maps the weapon's `weaponData.animationType` to its 1H counterpart (so OAR/DAR 1H animations match) and shifts both `TESObjectWEAP::equipSlot` and `AIProcess::equippedForms` from `BothHands` to `RightHand`, clearing `AIProcess::equippedObjects[kLeft]`. Vanilla Skyrim's own conflict logic then allows left-hand spells/items in 1H mode and dismisses the weapon when equipping a spell in 2H mode.
-3. **Hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject` and `EquipSpell` cleanly reset grip state on weapon swaps or 2H bound summons (and suppress vanilla's auto-restore of a previous right-hand spell when equipping a left-hand spell in 1H grip); a vtable hook on `BoundItemEffect::ProcessEvent` prevents left-hand spell equips from dispelling a bound 2H weapon while preserving sheathe dispel; SKSE cosave callbacks (`GRPS`) restore 1H grip on save load.
+1. **Behavior graph & sheath node**: sets `iGripSwitchMode = 1` and notifies `GripSwitchEvent` (driven by the included `GripSwitch` Nemesis behavior patch), updates hand graph variables so the weapon stays in the right hand with full 1H idle, locomotion, block, and attack animations, and moves the sheathed weapon node between hip (1H) and back (2H).
+2. **Player-only hooks (zero NPC impact)**: shifts only the player's `AIProcess::equippedForms` from `BothHands` to `RightHand` and clears `AIProcess::equippedObjects[kLeft]`. Runtime hooks handle the rest strictly for the player:
+   - `OpenAnimationReplacer` (`IsEquippedTypeCondition::EvaluateImpl`): reports 1H weapon type for the player so modded OAR 1H animations apply without affecting NPCs.
+   - `PlayerCharacter::ActorValueOwner::GetActorValue` (`kWeaponSpeedMult`): scales swing speed so 2H weapons keep their original 2H swing speed in 1H grip.
+   - `AttackBlockHandler::ProcessButton`: temporarily scopes 1H weapon metadata only for the synchronous input call so blocking and bashing work with an empty left hand.
+3. **Equip/bound hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject`, `UnequipObject`, and `EquipSpell` handle weapon swaps, 2H bound summons, and off-hand equips (suppressing Skyrim's InventoryMenu right-hand auto-restore and scoping 1H metadata during left-hand equips); a vtable hook on `BoundItemEffect::ProcessEvent` prevents off-hand equips from dispelling a bound 2H weapon while preserving sheathe dispel; SKSE cosave callbacks (`GRPS`) persist remembered per-weapon 1H grip state across saves.
 
 ## Building from Source
 
@@ -57,7 +63,7 @@ cmake --build build --config Release
 cmake --build build --config Release --target package_mod
 ```
 
-Outputs: `build/Release/GripSwitch.dll` and Nexus-ready archive `build/GripSwitch-1.0.1.zip`.
+Outputs: `build/Release/GripSwitch.dll` and Nexus-ready archive `build/GripSwitch-<version>.zip`.
 
 ## Credits
 
