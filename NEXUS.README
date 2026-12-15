@@ -30,11 +30,11 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [list=1]
 [*]Install with Vortex or Mod Organizer 2 (or extract into [code]Data/[/code]).
 [*]Run [b]Nemesis[/b] (or Pandora), check [b]GripSwitch[/b], update engine, and launch behavior engine.
-[*]Launch Skyrim through SKSE. [code]Data/SKSE/Plugins/GripSwitch.ini[/code] is created automatically on first launch (no separate INI file is needed).
+[*]Launch Skyrim through SKSE.
 [/list]
 
 [size=4][b]Configuration[/b][/size]
-Configure in-game via [b]SKSE Menu Framework → GripSwitch → Settings[/b], or edit [code]Data/SKSE/Plugins/GripSwitch.ini[/code] (auto-created on first launch).
+Configure in-game via [b]SKSE Menu Framework -> GripSwitch -> Settings[/b], or edit [code]Data/SKSE/Plugins/GripSwitch.ini[/code]. If [code]Data/SKSE/Plugins/GripSwitch.ini[/code] does not already exist, it is automatically generated on first launch with default settings (and saved whenever settings are changed in SKSE Menu Framework), so no separate INI file is needed.
 
 [size=4][b]Source[/b][/size]
 [url=https://github.com/Metab0i/Skyrim-GripSwitch]GitHub: Metab0i/Skyrim-GripSwitch[/url]

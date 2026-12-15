@@ -29,7 +29,7 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 2. Copy `GripSwitch.dll` into `Data/SKSE/Plugins/`.
 3. Copy `behavior/Nemesis_Engine/` into `Data/Nemesis_Engine/`.
 4. Run **Nemesis** (or Pandora), check **GripSwitch**, update engine, and launch behavior engine.
-5. Launch Skyrim through SKSE. `Data/SKSE/Plugins/GripSwitch.ini` is created automatically on first run:
+5. Launch Skyrim through SKSE. If `Data/SKSE/Plugins/GripSwitch.ini` does not exist yet, it is automatically generated on first launch with default settings (and updated automatically whenever you change settings in SKSE Menu Framework):
 
 ```ini
 [General]
