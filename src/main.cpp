@@ -441,32 +441,73 @@ namespace THLC
 			return true;
 		}
 
-		void SetProcessEquipSlot(RE::Actor* player, RE::TESForm* form, RE::BGSEquipSlot* slot)
+		std::vector<RE::FormID> g_shiftedForms;
+
+		void LogEquippedForms(RE::Actor* player, const char* tag)
 		{
-			if (!player || !form || !slot) return;
+			if (!player) return;
+			if (auto* process = player->GetActorRuntimeData().currentProcess) {
+				SKSE::log::info("[{}] equippedForms count={}", tag, process->equippedForms.size());
+				for (std::uint32_t i = 0; i < process->equippedForms.size(); ++i) {
+					const auto& eq = process->equippedForms[i];
+					SKSE::log::info("  [{}] form={:08X} '{}' type={} slot={:08X}",
+						i,
+						eq.object ? eq.object->GetFormID() : 0u,
+						eq.object ? eq.object->GetName() : "null",
+						eq.object ? static_cast<int>(eq.object->GetFormType()) : -1,
+						eq.slot ? eq.slot->GetFormID() : 0u);
+				}
+			}
+		}
+
+		void ShiftProcessEquipSlots(RE::Actor* player, RE::TESForm* weap, RE::BGSEquipSlot* targetSlot)
+		{
+			if (!player || !targetSlot) return;
 			if (auto* process = player->GetActorRuntimeData().currentProcess) {
 				for (auto& eq : process->equippedForms) {
-					if (eq.object == form) {
-						eq.slot = slot;
+					if (!eq.object) continue;
+					if (eq.object == weap || (g_slots.both && eq.slot == g_slots.both)) {
+						eq.slot = targetSlot;
+						g_shiftedForms.push_back(eq.object->GetFormID());
 					}
 				}
 			}
 		}
 
+		void RestoreProcessEquipSlots(RE::Actor* player, RE::TESForm* weap)
+		{
+			if (!player || !g_slots.both) return;
+			if (auto* process = player->GetActorRuntimeData().currentProcess) {
+				for (auto& eq : process->equippedForms) {
+					if (!eq.object) continue;
+					const auto fid = eq.object->GetFormID();
+					if (eq.object == weap || std::find(g_shiftedForms.begin(), g_shiftedForms.end(), fid) != g_shiftedForms.end()) {
+						eq.slot = g_slots.both;
+					}
+				}
+			}
+			g_shiftedForms.clear();
+		}
+
 		void RestoreAnimType(RE::Actor* player = nullptr)
 		{
+			auto* actor = player ? player : RE::PlayerCharacter::GetSingleton();
 			if (originalAnimType && convertedWeapon) {
 				if (auto* prev = RE::TESForm::LookupByID<RE::TESObjectWEAP>(convertedWeapon)) {
 					prev->weaponData.animationType = static_cast<RE::WEAPON_TYPE>(originalAnimType);
 					if (g_slots.both) {
 						prev->SetEquipSlot(g_slots.both);
-						SetProcessEquipSlot(player ? player : RE::PlayerCharacter::GetSingleton(), prev, g_slots.both);
+						RestoreProcessEquipSlots(actor, prev);
 					}
 					SKSE::log::info("restored {:08X} '{}' animationType to {} and slot to BothHands",
 						convertedWeapon, prev->GetName(), static_cast<int>(originalAnimType));
+				} else {
+					RestoreProcessEquipSlots(actor, nullptr);
 				}
 				originalAnimType = 0;
 				convertedWeapon = 0;
+			} else if (!g_shiftedForms.empty()) {
+				RestoreProcessEquipSlots(actor, nullptr);
 			}
 		}
 
@@ -488,16 +529,28 @@ namespace THLC
 		void ResetGripForSwitch(RE::Actor* player, const char* a_reason)
 		{
 			const auto id = g_tracked ? std::exchange(g_tracked, 0u) : armed.load();
+			const auto savedType = static_cast<std::int32_t>(originalAnimType);
 			armed.store(0);
 			gripModeOn = false;
 			RestoreAnimType(player);
 			if (player) {
 				player->SetGraphVariableInt("iDynamicGripMode", 0);
 				player->SetGraphVariableInt("iLeftHandEquipped_DG", 0);
+				auto* prevWeap = id ? RE::TESForm::LookupByID<RE::TESObjectWEAP>(id) : nullptr;
+				auto* rightNow = player->GetEquippedObject(false);
+				if (prevWeap && rightNow == prevWeap && savedType > 0) {
+					if (auto* process = player->GetActorRuntimeData().currentProcess) {
+						process->equippedObjects[RE::AIProcess::Hands::kLeft] = prevWeap;
+					}
+					player->SetGraphVariableInt("iRightHandType", savedType);
+					player->SetGraphVariableInt("iRightHandEquipped", savedType);
+				} else if (!rightNow) {
+					player->SetGraphVariableInt("iRightHandType", 0);
+					player->SetGraphVariableInt("iRightHandEquipped", 0);
+				}
 			}
 			SKSE::log::info("grip reset before switch: prev={:08X} ({})", id, a_reason);
 		}
-
 		bool Revert(const char* a_reason)
 		{
 			if (!g_tracked) {
@@ -646,7 +699,9 @@ namespace THLC
 						: RE::WEAPON_TYPE::kOneHandAxe);
 				weap->weaponData.animationType = oneHandType;
 				weap->SetEquipSlot(g_slots.right);
-				SetProcessEquipSlot(player, weap, g_slots.right);
+				LogEquippedForms(player, "pre-shift");
+				ShiftProcessEquipSlots(player, weap, g_slots.right);
+				LogEquippedForms(player, "post-shift");
 				if (auto* process = player->GetActorRuntimeData().currentProcess) {
 					process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
 					if (!a_preserveLeft || process->equippedObjects[RE::AIProcess::Hands::kLeft] == weap) {
@@ -900,6 +955,10 @@ namespace THLC
 			}
 			if (!armed) {
 				return RE::BSEventNotifyControl::kContinue;
+			}
+			if (auto* form = RE::TESForm::LookupByID(a_event->baseObject)) {
+				SKSE::log::info("EquipEvent {} {:08X} '{}' armed={:08X}",
+					a_event->equipped ? "ON" : "OFF", a_event->baseObject, form->GetName(), armed.load());
 			}
 
 			if (a_event->baseObject == armed) {
