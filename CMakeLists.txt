@@ -9,11 +9,19 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lib/commonlibsse-ng/c
 add_subdirectory(lib/commonlibsse-ng)
 include("${CMAKE_CURRENT_SOURCE_DIR}/lib/commonlibsse-ng/cmake/CommonLibSSE.cmake")
 
+include(FetchContent)
+FetchContent_Declare(
+	skse_menu_framework_api
+	GIT_REPOSITORY https://github.com/QTR-Modding/SKSE-Menu-Framework-3-API.git
+	GIT_TAG        1dcb70179076aae4ab626f43c5baab2735ca5877 # main
+	GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(skse_menu_framework_api)
+
 find_package(SimpleIni CONFIG REQUIRED)
 set(detours_root "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
 find_library(DETOURS_RELEASE detours PATHS "${detours_root}/lib" NO_DEFAULT_PATH REQUIRED)
 find_library(DETOURS_DEBUG detours PATHS "${detours_root}/debug/lib" NO_DEFAULT_PATH REQUIRED)
-
 add_commonlibsse_plugin(${PROJECT_NAME}
 	AUTHOR "Metab0i"
 	NAME "${PROJECT_NAME}"
@@ -26,7 +34,7 @@ add_commonlibsse_plugin(${PROJECT_NAME}
 )
 
 target_compile_options(${PROJECT_NAME} PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/PCH.h")
-target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extern")
+target_include_directories(${PROJECT_NAME} PRIVATE "${skse_menu_framework_api_SOURCE_DIR}")
 target_link_libraries(${PROJECT_NAME} PRIVATE SimpleIni::SimpleIni optimized ${DETOURS_RELEASE} debug ${DETOURS_DEBUG})
 
 set(PACKAGE_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/package")
