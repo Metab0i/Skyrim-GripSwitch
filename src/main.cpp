@@ -96,6 +96,7 @@ namespace GripSwitch
 		std::atomic<float>      g_swingSpeedScale{ 1.0f };
 		std::atomic<std::uint64_t> g_sheathSeq{ 0 };
 		std::atomic<std::uint64_t> g_boundSheatheDispelUntilMs{ 0 };
+		std::atomic<std::uint64_t> g_suppressRightAutoRestoreMs{ 0 };
 		std::vector<RE::FormID> g_shiftedForms;
 		std::unordered_set<RE::FormID> g_remembered1H;
 		RE::FormID              g_pendingLeftObj{ 0 };
@@ -209,20 +210,35 @@ namespace GripSwitch
 		struct ScopedRightHandSlot
 		{
 			RE::TESObjectWEAP* weap{ nullptr };
-			RE::BGSEquipSlot*  saved{ nullptr };
+			RE::BGSEquipSlot*  savedSlot{ nullptr };
+			RE::WEAPON_TYPE    savedAnim{};
+			bool               changedAnim{ false };
 
 			ScopedRightHandSlot(RE::TESObjectWEAP* a_weap, RE::BGSEquipSlot* a_right) : weap(a_weap)
 			{
-				if (weap && a_right && weap->GetEquipSlot() != a_right) {
-					saved = weap->GetEquipSlot();
-					weap->SetEquipSlot(a_right);
+				if (weap && a_right) {
+					if (weap->GetEquipSlot() != a_right) {
+						savedSlot = weap->GetEquipSlot();
+						weap->SetEquipSlot(a_right);
+					}
+					savedAnim = weap->weaponData.animationType.get();
+					const auto oneHand = OneHandAnimType(weap);
+					if (savedAnim != oneHand) {
+						weap->weaponData.animationType = oneHand;
+						changedAnim = true;
+					}
 				}
 			}
 
 			~ScopedRightHandSlot()
 			{
-				if (weap && saved) {
-					weap->SetEquipSlot(saved);
+				if (weap) {
+					if (changedAnim) {
+						weap->weaponData.animationType = savedAnim;
+					}
+					if (savedSlot) {
+						weap->SetEquipSlot(savedSlot);
+					}
 				}
 			}
 
@@ -709,9 +725,18 @@ namespace GripSwitch
 			}
 
 			if (isPlayer && (g_armed || g_tracked) && a_object && g_slots.ready()) {
+				const bool isLeftSlot = a_slot && g_slots.left && a_slot->GetFormID() == g_slots.left->GetFormID();
+				const bool isRightSlot = a_slot && g_slots.right && a_slot->GetFormID() == g_slots.right->GetFormID();
+				if (g_tracked && isRightSlot && ::GetTickCount64() < g_suppressRightAutoRestoreMs.load(std::memory_order_acquire)) {
+					Diag::Trace("blocked vanilla auto-restore of '{}' into RightHand while in 1H grip",
+						a_object->GetName());
+					return;
+				}
+				if (g_tracked && isLeftSlot) {
+					g_suppressRightAutoRestoreMs.store(::GetTickCount64() + 150, std::memory_order_release);
+				}
 				if (auto* weap = a_object->As<RE::TESObjectWEAP>()) {
 					const bool isTracked = weap->GetFormID() == g_tracked || weap->GetFormID() == g_armed.load();
-					const bool leftOnly = a_slot && g_slots.left && a_slot->GetFormID() == g_slots.left->GetFormID();
 					const bool isTwoHand = weap->IsTwoHandedSword() || weap->IsTwoHandedAxe() ||
 					                       (g_slots.both && weap->GetEquipSlot() == g_slots.both) ||
 					                       isTracked;
@@ -754,7 +779,7 @@ namespace GripSwitch
 								});
 							}
 						}
-					} else if (!isTracked && !leftOnly) {
+					} else if (!isTracked && !isLeftSlot) {
 						ResetGripForSwitch(a_actor, "weapon switched");
 					}
 				}
@@ -964,8 +989,6 @@ namespace GripSwitch
 			}
 		};
 
-		std::atomic<std::uint64_t> g_suppressRightAutoRestoreMs{ 0 };
-
 		void OnSpell(RE::ActorEquipManager* a_manager, RE::Actor* a_actor, RE::SpellItem* a_spell,
 			const RE::BGSEquipSlot* a_slot)
 		{
@@ -977,12 +1000,16 @@ namespace GripSwitch
 			RE::TESObjectWEAP* protectTracked = nullptr;
 			if (isPlayer && (g_armed || g_tracked) && a_spell && g_slots.ready()) {
 				const bool isRight = a_slot && a_slot->GetFormID() == g_slots.right->GetFormID();
+				const bool isLeft = a_slot && a_slot->GetFormID() == g_slots.left->GetFormID();
 				const bool isBoth = (a_slot && a_slot->GetFormID() == g_slots.both->GetFormID()) ||
 				                    (a_spell->GetEquipSlot() == g_slots.both);
-				if (g_tracked && isRight && !isBoth && ::GetTickCount64() < g_suppressRightAutoRestoreMs.load()) {
-					Diag::Trace("blocked vanilla auto-restore of '{}' into RightHand while in 1H grip",
+				if (g_tracked && isRight && ::GetTickCount64() < g_suppressRightAutoRestoreMs.load(std::memory_order_acquire)) {
+					Diag::Trace("blocked vanilla auto-restore of spell '{}' into RightHand while in 1H grip",
 						a_spell->GetName());
 					return;
+				}
+				if (g_tracked && isLeft && !isBoth) {
+					g_suppressRightAutoRestoreMs.store(::GetTickCount64() + 150, std::memory_order_release);
 				}
 				if (isRight || isBoth) {
 					ResetGripForSwitch(a_actor, "right/both spell equipped");
