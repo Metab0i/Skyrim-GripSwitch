@@ -2,7 +2,7 @@
 
 ![GripSwitch](media/thumbnail.jpg)
 
-SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that switches an equipped two-handed weapon (physical or bound) between its two-handed and one-handed grip in place — without sheathing or re-equipping — freeing the left hand for spells, shields, torches, or off-hand weapons.
+SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows players to switch an equipped two-handed weapon (physical or bound) between two-handed and one-handed grips, without sheathing or re-equipping, freeing the left hand for spells, shields, torches, or off-hand weapons.
 
 [![GripSwitch Demo](https://img.youtube.com/vi/EC714w_2API/hqdefault.jpg)](https://youtu.be/EC714w_2API)
 
@@ -20,8 +20,8 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that switches an 
 - **Skyrim SE / AE** (built with CommonLibSSE-NG)
 - **SKSE64**
 - **Address Library for SKSE Plugins**
-- **Nemesis** (or **Pandora**) — to generate the included `GripSwitch` behavior patch (`behavior/Nemesis_Engine/mod/gripswitch/`).
-- **SKSE Menu Framework** *(optional)* — provides the in-game settings page with live key/mouse rebinding; without it, configure via `GripSwitch.ini`.
+- **Nemesis** (or **Pandora**): required to generate the included `GripSwitch` behavior patch (`behavior/Nemesis_Engine/mod/gripswitch/`).
+- **SKSE Menu Framework** *(optional)*: provides the in-game settings page with live key/mouse rebinding; without it, configure via `GripSwitch.ini`.
 
 ## Installation
 
@@ -61,4 +61,4 @@ Outputs: `build/Release/GripSwitch.dll` and Nexus-ready archive `build/GripSwitc
 
 ## Credits
 
-- **Combat Gameplay Overhaul (CGO)** and **Dynamic Grip** — sources of inspiration and ideas for grip-switching behavior and mechanics.
+- **Combat Gameplay Overhaul (CGO)** and **Dynamic Grip**: sources of inspiration and ideas for grip-switching behavior and mechanics.

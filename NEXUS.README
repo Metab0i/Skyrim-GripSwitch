@@ -1,6 +1,6 @@
 [size=5][b]GripSwitch[/b][/size]
 
-Switch an equipped two-handed weapon (physical or bound) between two-handed and one-handed grip in place — no sheathing or re-equipping — freeing your left hand for spells, shields, torches, or off-hand weapons.
+SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows players to switch an equipped two-handed weapon (physical or bound) between two-handed and one-handed grips, without sheathing or re-equipping, freeing the left hand for spells, shields, torches, or off-hand weapons.
 
 [youtube]EC714w_2API[/youtube]
 
@@ -23,23 +23,23 @@ Switch an equipped two-handed weapon (physical or bound) between two-handed and 
 [/list]
 [b]Optional:[/b]
 [list]
-[*][b]SKSE Menu Framework[/b] — in-game settings & live key/mouse rebinding.
+[*][b]SKSE Menu Framework[/b]: in-game settings & live key/mouse rebinding.
 [/list]
 
 [size=4][b]Installation[/b][/size]
 [list=1]
 [*]Install with Vortex or Mod Organizer 2 (or extract into [code]Data/[/code]).
 [*]Run [b]Nemesis[/b] (or Pandora), check [b]GripSwitch[/b], update engine, and launch behavior engine.
-[*]Launch Skyrim through SKSE. [code]Data/SKSE/Plugins/GripSwitch.ini[/code] is created automatically on first launch — no separate INI file is needed.
+[*]Launch Skyrim through SKSE. [code]Data/SKSE/Plugins/GripSwitch.ini[/code] is created automatically on first launch (no separate INI file is needed).
 [/list]
 
 [size=4][b]Configuration[/b][/size]
 Configure in-game via [b]SKSE Menu Framework → GripSwitch → Settings[/b], or edit [code]Data/SKSE/Plugins/GripSwitch.ini[/code] (auto-created on first launch).
 
 [size=4][b]Source[/b][/size]
-[url=https://github.com/Metab0i/Skyrim-GripSwitch]GitHub — Metab0i/Skyrim-GripSwitch[/url]
+[url=https://github.com/Metab0i/Skyrim-GripSwitch]GitHub: Metab0i/Skyrim-GripSwitch[/url]
 
 [size=4][b]Credits[/b][/size]
 [list]
-[*][b]Combat Gameplay Overhaul (CGO)[/b] and [b]Dynamic Grip[/b] — sources of inspiration and ideas.
+[*][b]Combat Gameplay Overhaul (CGO)[/b] and [b]Dynamic Grip[/b]: sources of inspiration and ideas.
 [/list]
