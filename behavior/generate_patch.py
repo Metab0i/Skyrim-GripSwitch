@@ -532,7 +532,7 @@ def main() -> int:
         out_root / "info.ini",
         "name=GripSwitch\n"
         "author=Metab0i\n"
-        "site=https://github.com/Metab0i/SkyrimGripSwitch\n"
+        "site=https://github.com/Metab0i/Skyrim-GripSwitch\n"
         "auto=null\n",
     )
 

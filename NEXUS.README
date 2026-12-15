@@ -37,7 +37,7 @@ Switch an equipped two-handed weapon (physical or bound) between two-handed and 
 Configure in-game via [b]SKSE Menu Framework → GripSwitch → Settings[/b], or edit [code]Data/SKSE/Plugins/GripSwitch.ini[/code] (auto-created on first launch).
 
 [size=4][b]Source[/b][/size]
-[url=https://github.com/Metab0i/SkyrimGripSwitch]GitHub — Metab0i/SkyrimGripSwitch[/url]
+[url=https://github.com/Metab0i/Skyrim-GripSwitch]GitHub — Metab0i/Skyrim-GripSwitch[/url]
 
 [size=4][b]Credits[/b][/size]
 [list]
