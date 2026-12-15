@@ -95,6 +95,7 @@ namespace GripSwitch
 		RE::FormID              g_convertedWeapon{ 0 };
 		std::vector<RE::FormID> g_shiftedForms;
 		std::atomic<bool>       g_capturing{ false };
+		std::atomic<std::uint64_t> g_captureIgnoreUntilMs{ 0 };
 
 		using EquipObjectFn = void (*)(RE::ActorEquipManager*, RE::Actor*, RE::TESBoundObject*, RE::ExtraDataList*,
 			std::uint32_t, const RE::BGSEquipSlot*, bool, bool, bool, bool);
@@ -615,15 +616,6 @@ namespace GripSwitch
 					continue;
 				}
 
-				if (g_capturing.exchange(false)) {
-					settings.toggleDevice = device;
-					settings.toggleKey = code;
-					settings.Save();
-					SKSE::log::info("bound {} 0x{:02X}", KeyName(device, code), code);
-					Notify("Toggle key bound to " + KeyName(device, code));
-					return RE::BSEventNotifyControl::kStop;
-				}
-
 				if (device == settings.toggleDevice && code == settings.toggleKey) {
 					SKSE::GetTaskInterface()->AddTask([] { Toggle(); });
 					continue;
@@ -735,6 +727,54 @@ namespace GripSwitch
 
 	namespace UI
 	{
+		SKSEMenuFramework::Model::InputEvent* g_menuInputEvent{ nullptr };
+
+		bool __stdcall OnMenuInput(RE::InputEvent* a_event)
+		{
+			if (!g_capturing.load()) {
+				return false;
+			}
+
+			auto* mainWin = SKSEMenuFramework::GetMainWindow();
+			if (mainWin && !mainWin->IsOpen.load()) {
+				g_capturing.store(false);
+				return false;
+			}
+
+			if (!a_event) {
+				return false;
+			}
+
+			auto* button = a_event->AsButtonEvent();
+			if (!button || !button->IsDown()) {
+				return false;
+			}
+
+			if (::GetTickCount64() < g_captureIgnoreUntilMs.load()) {
+				return false;
+			}
+
+			const auto device = static_cast<std::uint32_t>(button->GetDevice());
+			const auto code = button->GetIDCode();
+
+			if (device == kDeviceKeyboard && code == 0x01) {
+				g_capturing.store(false);
+				return true;
+			}
+
+			if (g_capturing.exchange(false)) {
+				auto& settings = Settings::Get();
+				settings.toggleDevice = device;
+				settings.toggleKey = code;
+				settings.Save();
+				SKSE::log::info("bound {} 0x{:02X}", KeyName(device, code), code);
+				Notify("Toggle key bound to " + KeyName(device, code));
+				return true;
+			}
+
+			return false;
+		}
+
 		void __stdcall Render()
 		{
 			auto& settings = Settings::Get();
@@ -744,12 +784,14 @@ namespace GripSwitch
 			ImGuiMCP::Text("Toggle key: %s", KeyName(settings.toggleDevice, settings.toggleKey).c_str());
 
 			if (g_capturing.load()) {
-				ImGuiMCP::TextDisabled("Press any key or mouse button...");
+				ImGuiMCP::TextDisabled("Press any key or mouse button (Esc to cancel)...");
 			} else if (ImGuiMCP::Button("Bind key")) {
-				g_capturing = true;
+				g_captureIgnoreUntilMs.store(::GetTickCount64() + 150);
+				g_capturing.store(true);
 			}
 			ImGuiMCP::SameLine();
 			if (ImGuiMCP::Button("Reset to G")) {
+				g_capturing.store(false);
 				settings.toggleDevice = kDeviceKeyboard;
 				settings.toggleKey = static_cast<std::uint32_t>(kDefaultKey);
 				settings.Save();
@@ -780,6 +822,7 @@ namespace GripSwitch
 
 			SKSEMenuFramework::SetSection("GripSwitch");
 			SKSEMenuFramework::AddSectionItem("Settings", Render);
+			g_menuInputEvent = SKSEMenuFramework::AddInputEvent(OnMenuInput);
 			SKSE::log::info("menu page registered");
 		}
 	}
