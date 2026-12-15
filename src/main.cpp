@@ -454,9 +454,19 @@ namespace GripSwitch
 					const bool isTracked = weap->GetFormID() == g_tracked || weap->GetFormID() == g_armed.load();
 					const bool leftOnly = a_slot && g_slots.left && a_slot->GetFormID() == g_slots.left->GetFormID();
 					const bool isTwoHand = weap->IsTwoHandedSword() || weap->IsTwoHandedAxe() ||
-					                       (g_slots.both && weap->GetEquipSlot() == g_slots.both);
+					                       (g_slots.both && weap->GetEquipSlot() == g_slots.both) ||
+					                       isTracked;
 					if (weap->IsBound()) {
 						if (isTwoHand) {
+							const bool sameBoundRecast = isTracked;
+							RE::FormID recastSpellId = 0;
+							if (sameBoundRecast) {
+								if (auto* leftMagic = a_actor->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand]) {
+									if (auto* sp = leftMagic->As<RE::SpellItem>()) {
+										recastSpellId = sp->GetFormID();
+									}
+								}
+							}
 							const auto prevId = g_tracked ? g_tracked : g_armed.load();
 							ResetGripForSwitch(a_actor, "2H bound weapon summoned");
 							ClearSpells(a_actor);
@@ -468,6 +478,22 @@ namespace GripSwitch
 								}
 							}
 							a_slot = g_slots.both;
+							if (sameBoundRecast && recastSpellId) {
+								const auto recastWeapId = weap->GetFormID();
+								AddDelayedTask(120, [recastSpellId, recastWeapId] {
+									auto* player = RE::PlayerCharacter::GetSingleton();
+									auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(recastWeapId);
+									auto* sp = RE::TESForm::LookupByID<RE::SpellItem>(recastSpellId);
+									if (!player || !w || !sp) return;
+									if (player->GetEquippedObject(false) != w) {
+										if (auto* caster = player->GetMagicCaster(RE::MagicSystem::CastingSource::kRightHand)) {
+											Diag::Trace("re-casting bound spell {:08X} '{}' after clean dispel",
+												recastSpellId, sp->GetName());
+											caster->CastSpellImmediate(sp, false, player, 1.0f, false, 0.0f, player);
+										}
+									}
+								});
+							}
 						}
 					} else if (!isTracked && !leftOnly) {
 						ResetGripForSwitch(a_actor, "weapon switched");
@@ -518,13 +544,15 @@ namespace GripSwitch
 			if (a_sink && a_event && g_tracked) {
 				auto* effect = static_cast<RE::BoundItemEffect*>(a_sink);
 				auto* actor = effect->GetTargetActor();
-				const bool isLeftHand = static_cast<std::uint8_t>(a_event->equipIndex) != 0;
 				if (actor && actor == RE::PlayerCharacter::GetSingleton()) {
+					const bool isLeftHand = static_cast<std::uint8_t>(a_event->equipIndex) != 0;
+					const int ev = static_cast<int>(a_event->event);
 					Diag::Trace("BoundItemEffect::ProcessEvent event={} left={} castingSource={} tracked={:08X}",
-						static_cast<int>(a_event->event), isLeftHand,
-						static_cast<int>(effect->castingSource), g_tracked);
-					if (isLeftHand) {
-						if (auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked); weap && weap->IsBound()) {
+						ev, isLeftHand, static_cast<int>(effect->castingSource), g_tracked);
+					if (auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked); weap && weap->IsBound()) {
+						if (ev == 2) {
+							effect->Dispel(false);
+						} else if (isLeftHand) {
 							Diag::Trace("blocked BoundItemEffect dispel for left-hand equip while in 1H grip");
 							return RE::BSEventNotifyControl::kContinue;
 						}
