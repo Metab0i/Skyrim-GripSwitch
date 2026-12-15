@@ -53,3 +53,7 @@ cmake --build build --config Release
 ```
 
 Output: `build/Release/GripSwitch.dll`.
+
+## Credits
+
+- **Combat Gameplay Overhaul (CGO)** and **Dynamic Grip** — sources of inspiration and ideas for grip-switching behavior and mechanics.
