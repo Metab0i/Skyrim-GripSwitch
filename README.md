@@ -1,10 +1,10 @@
-![GripSwitch](media/thumbnail.jpg)
-
 # GripSwitch
+
+![GripSwitch](media/thumbnail.jpg)
 
 SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that switches an equipped two-handed weapon (physical or bound) between its two-handed and one-handed grip in place — without sheathing or re-equipping — freeing the left hand for spells, shields, torches, or off-hand weapons.
 
-**Demo:** https://youtu.be/EC714w_2API
+[![GripSwitch Demo](https://img.youtube.com/vi/EC714w_2API/hqdefault.jpg)](https://youtu.be/EC714w_2API)
 
 ## Features
 
