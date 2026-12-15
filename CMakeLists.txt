@@ -2,21 +2,25 @@ cmake_minimum_required(VERSION 3.21)
 
 project(GripSwitch VERSION 0.1.0 LANGUAGES CXX)
 
-# CommonLibSSE-NG is consumed from lib/commonlibsse-ng (pinned to a release tag).
-set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
-# The published prebuilt bundle is built with a newer MSVC than this machine has, so build from source.
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lib/commonlibsse-ng/cmake")
-add_subdirectory(lib/commonlibsse-ng)
-include("${CMAKE_CURRENT_SOURCE_DIR}/lib/commonlibsse-ng/cmake/CommonLibSSE.cmake")
-
 include(FetchContent)
+
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+	commonlibsse-ng
+	GIT_REPOSITORY https://github.com/alandtse/CommonLibSSE-NG.git
+	GIT_TAG        v20.1.0
+	GIT_SHALLOW    TRUE
+)
 FetchContent_Declare(
 	skse_menu_framework_api
 	GIT_REPOSITORY https://github.com/QTR-Modding/SKSE-Menu-Framework-3-API.git
 	GIT_TAG        1dcb70179076aae4ab626f43c5baab2735ca5877 # main
 	GIT_SHALLOW    TRUE
 )
-FetchContent_MakeAvailable(skse_menu_framework_api)
+FetchContent_MakeAvailable(commonlibsse-ng skse_menu_framework_api)
+
+list(APPEND CMAKE_MODULE_PATH "${commonlibsse-ng_SOURCE_DIR}/cmake")
+include("${commonlibsse-ng_SOURCE_DIR}/cmake/CommonLibSSE.cmake")
 
 find_package(SimpleIni CONFIG REQUIRED)
 set(detours_root "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
