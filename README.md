@@ -6,7 +6,7 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that switches an 
 
 - **Seamless 2H ↔ 1H toggle** (default key: `G`, rebindable) with no equip/sheathe animation.
 - **Full left-hand support** in 1H mode: equip and cast spells, summon 1H bound weapons, or use shields/torches while keeping the 2H weapon in the right hand.
-- **Bound 2H weapon support**: toggle grip on Bound Battleaxe, cast spells in the left hand without dispelling it, and cleanly replace/reset when summoning a new 2H bound weapon.
+- **Bound 2H weapon support**: toggle grip on Bound Battleaxe (and modded `BoundItemEffect` 2H weapons), cast spells in the left hand without dispelling, recast cleanly without stacking effects, and dispel on sheathe.
 - **Modded animation support**: uses your installed OAR/DAR 1H weapon idle and combat animations automatically.
 - **Save persistence**: remembers 1H grip state across saves/loads via SKSE cosave serialization.
 - **In-game settings**: configurable via SKSE Menu Framework or `Data/SKSE/Plugins/GripSwitch.ini`, including toggleable debug logging (`bDebugLogging=true` + `F4` state dump).
@@ -16,15 +16,16 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that switches an 
 - **Skyrim SE / AE** (built with CommonLibSSE-NG)
 - **SKSE64**
 - **Address Library for SKSE Plugins**
-- **Dynamic Grip Nemesis behavior patch** (`iDynamicGripMode` behavior graph support) — install Dynamic Grip's Nemesis patch and run Nemesis, then disable `DynamicGrip.dll` so GripSwitch owns the grip logic.
-- **SKSE Menu Framework** *(optional)* — provides the in-game settings page; without it, configure via `GripSwitch.ini`.
+- **Nemesis** (or **Pandora**) — to generate the included `GripSwitch` behavior patch (`behavior/Nemesis_Engine/mod/gripswitch/`).
+- **SKSE Menu Framework** *(optional)* — provides the in-game settings page with live key/mouse rebinding; without it, configure via `GripSwitch.ini`.
 
 ## Installation
 
-1. Install **Address Library** and run **Nemesis** with the Dynamic Grip behavior patch enabled.
-2. If `Data/SKSE/Plugins/DynamicGrip.dll` is present, disable or remove it (keep the Nemesis-generated behavior files).
-3. Copy `GripSwitch.dll` into `Data/SKSE/Plugins/`.
-4. Launch Skyrim through SKSE. `Data/SKSE/Plugins/GripSwitch.ini` is created automatically on first run:
+1. Install **Address Library for SKSE Plugins**.
+2. Copy `GripSwitch.dll` into `Data/SKSE/Plugins/`.
+3. Copy `behavior/Nemesis_Engine/` into `Data/Nemesis_Engine/`.
+4. Run **Nemesis** (or Pandora), check **GripSwitch**, update engine, and launch behavior engine.
+5. Launch Skyrim through SKSE. `Data/SKSE/Plugins/GripSwitch.ini` is created automatically on first run:
 
 ```ini
 [General]
@@ -38,9 +39,9 @@ bDebugLogging = false
 
 When toggling a two-handed weapon to one-handed grip, GripSwitch updates state in place instead of unequipping/re-equipping:
 
-1. **Behavior graph**: sets `iDynamicGripMode = 2` (driven by the Nemesis behavior patch) and updates hand graph variables so the weapon stays in the right hand without triggering an equip animation.
-2. **Weapon & process slots**: temporarily maps the weapon's `weaponData.animationType` to its 1H counterpart (so OAR/DAR 1H animations match) and shifts both `TESObjectWEAP::equipSlot` and `AIProcess::equippedForms` from `BothHands` to `RightHand`, clearing `AIProcess::equippedObjects[kLeft]`. Vanilla Skyrim's own conflict logic then allows left-hand spells/items in 1H mode and naturally dismisses the weapon when equipping a spell in 2H mode.
-3. **Equip hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject` and `EquipSpell` cleanly reset grip state on right-hand/2H weapon swaps or 2H bound summons, and SKSE cosave callbacks (`GRPS`) restore 1H grip on save load.
+1. **Behavior graph**: sets `iGripSwitchMode = 1` and notifies `GripSwitchEvent` (driven by the included `GripSwitch` Nemesis behavior patch) while updating hand graph variables so the weapon stays in the right hand with full 1H idle, locomotion, block, and attack animations without triggering an equip animation.
+2. **Weapon & process slots**: temporarily maps the weapon's `weaponData.animationType` to its 1H counterpart (so OAR/DAR 1H animations match) and shifts both `TESObjectWEAP::equipSlot` and `AIProcess::equippedForms` from `BothHands` to `RightHand`, clearing `AIProcess::equippedObjects[kLeft]`. Vanilla Skyrim's own conflict logic then allows left-hand spells/items in 1H mode and dismisses the weapon when equipping a spell in 2H mode.
+3. **Hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject` and `EquipSpell` cleanly reset grip state on weapon swaps or 2H bound summons (and suppress vanilla's auto-restore of a previous right-hand spell when equipping a left-hand spell in 1H grip); a vtable hook on `BoundItemEffect::ProcessEvent` prevents left-hand spell equips from dispelling a bound 2H weapon while preserving sheathe dispel; SKSE cosave callbacks (`GRPS`) restore 1H grip on save load.
 
 ## Building from Source
 
