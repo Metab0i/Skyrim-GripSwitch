@@ -57,7 +57,7 @@ cmake --build build --config Release
 cmake --build build --config Release --target package_mod
 ```
 
-Outputs: `build/Release/GripSwitch.dll` and Nexus-ready archive `build/GripSwitch-1.0.0.zip`.
+Outputs: `build/Release/GripSwitch.dll` and Nexus-ready archive `build/GripSwitch-1.0.1.zip`.
 
 ## Credits
 
