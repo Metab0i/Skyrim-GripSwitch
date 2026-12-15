@@ -1,84 +1,55 @@
-# Two-Handed Left Cast
+# GripSwitch
 
-SKSE plugin for Skyrim SE/AE. Lets a two-handed weapon stay equipped while the left hand casts:
-the weapon is moved to the right-hand equip slot in place, so its two-handed attack animations
-and its two-handed classification are untouched, and bound weapons are never dispelled.
+SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that switches an equipped two-handed weapon (physical or bound) between its two-handed and one-handed grip in place — without sheathing or re-equipping — freeing the left hand for spells, shields, torches, or off-hand weapons.
 
-Built against CommonLibSSE-NG (multi-runtime: SE 1.5.97, AE 1.6.x, AE 1.7.x).
+## Features
 
-## Behaviour
-
-| State | Stance |
-|---|---|
-| Hotkey not pressed | Vanilla two-handed. Blocking works as usual. |
-| Hotkey pressed, no left-hand spell | Still vanilla two-handed. Nothing about the weapon changes. |
-| Hotkey pressed, spell equipped in the left hand | Weapon goes to the right hand, spell in the left. Attacks still two-handed; blocking is replaced by casting. |
-| Left-hand spell removed | Weapon returns to both hands automatically, blocking returns, the hotkey stays enabled. |
-| Hotkey pressed again | Casting disabled, both hands restored. |
-
-The weapon is reverted to `BothHands` on toggle-off, on weapon unequip, before save/load/new game,
-and optionally on sheathe.
+- **Seamless 2H ↔ 1H toggle** (default key: `G`, rebindable) with no equip/sheathe animation.
+- **Full left-hand support** in 1H mode: equip and cast spells, summon 1H bound weapons, or use shields/torches while keeping the 2H weapon in the right hand.
+- **Bound 2H weapon support**: toggle grip on Bound Battleaxe, cast spells in the left hand without dispelling it, and cleanly replace/reset when summoning a new 2H bound weapon.
+- **Modded animation support**: uses your installed OAR/DAR 1H weapon idle and combat animations automatically.
+- **Save persistence**: remembers 1H grip state across saves/loads via SKSE cosave serialization.
+- **In-game settings**: configurable via SKSE Menu Framework or `Data/SKSE/Plugins/GripSwitch.ini`, including toggleable debug logging (`bDebugLogging=true` + `F4` state dump).
 
 ## Requirements
 
-- Visual Studio 2022 (MSVC v143) + Windows SDK
-- CMake 3.21+
-- vcpkg (set `VCPKG_ROOT`)
-- SKSE64 for your game version
-- Optional: [SKSE Menu Framework](https://www.nexusmods.com/skyrimspecialedition/mods/120352) for the in-game settings page
+- **Skyrim SE / AE** (built with CommonLibSSE-NG)
+- **SKSE64**
+- **Address Library for SKSE Plugins**
+- **Dynamic Grip Nemesis behavior patch** (`iDynamicGripMode` behavior graph support) — install Dynamic Grip's Nemesis patch and run Nemesis, then disable `DynamicGrip.dll` so GripSwitch owns the grip logic.
+- **SKSE Menu Framework** *(optional)* — provides the in-game settings page; without it, configure via `GripSwitch.ini`.
 
-## Build
+## Installation
 
-```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-  -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
-  -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
+1. Install **Address Library** and run **Nemesis** with the Dynamic Grip behavior patch enabled.
+2. If `Data/SKSE/Plugins/DynamicGrip.dll` is present, disable or remove it (keep the Nemesis-generated behavior files).
+3. Copy `GripSwitch.dll` into `Data/SKSE/Plugins/`.
+4. Launch Skyrim through SKSE. `Data/SKSE/Plugins/GripSwitch.ini` is created automatically on first run:
+
+```ini
+[General]
+iToggleKey = 34
+iToggleDevice = 0
+bAutoRevertOnSheathe = false
+bShowNotification = true
+bDebugLogging = false
+```
+
+## How It Works
+
+When toggling a two-handed weapon to one-handed grip, GripSwitch updates state in place instead of unequipping/re-equipping:
+
+1. **Behavior graph**: sets `iDynamicGripMode = 2` (driven by the Nemesis behavior patch) and updates hand graph variables so the weapon stays in the right hand without triggering an equip animation.
+2. **Weapon & process slots**: temporarily maps the weapon's `weaponData.animationType` to its 1H counterpart (so OAR/DAR 1H animations match) and shifts both `TESObjectWEAP::equipSlot` and `AIProcess::equippedForms` from `BothHands` to `RightHand`, clearing `AIProcess::equippedObjects[kLeft]`. Vanilla Skyrim's own conflict logic then allows left-hand spells/items in 1H mode and naturally dismisses the weapon when equipping a spell in 2H mode.
+3. **Equip hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject` and `EquipSpell` cleanly reset grip state on right-hand/2H weapon swaps or 2H bound summons, and SKSE cosave callbacks (`GRPS`) restore 1H grip on save load.
+
+## Building from Source
+
+Requires CMake 3.21+, MSVC (VS 2022 Build Tools), and vcpkg (`simpleini`, `detours`):
+
+```bash
+cmake -B build -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
 cmake --build build --config Release
 ```
 
-Output: `build/Release/TwoHandedLeftCast.dll`.
-
-## Install
-
-Copy into `Data/`:
-
-```
-SKSE/Plugins/TwoHandedLeftCast.dll
-SKSE/Plugins/TwoHandedLeftCast.ini
-```
-
-The INI is written back when you rebind via the menu, so it must be writable.
-
-## Configuration
-
-`Data/SKSE/Plugins/TwoHandedLeftCast.ini`
-
-| Key | Default | Meaning |
-|---|---|---|
-| `iToggleKey` | `34` (0x22, G) | DirectInput scancode, or mouse button index |
-| `iToggleDevice` | `0` | `0` keyboard, `1` mouse |
-| `bAutoRevertOnSheathe` | `0` | Restore both hands when the weapon is sheathed |
-| `bShowNotification` | `1` | Top-left message on every state change |
-
-With SKSE Menu Framework installed the same settings live under
-**Mod Control Panel → Two-Handed Left Cast → Settings**, where you can press *Bind key* and
-then hit any keyboard key or mouse button.
-
-## How it works
-
-- `TESObjectWEAP::SetEquipSlot()` is changed in place while the weapon stays equipped; the
-  right-hand `ExtraDataList` is never touched, so bound weapons do not dispel.
-- `weaponData.animationType` is untouched, so two-handed animations stay.
-- `ActorEquipManager::EquipSpell` and `EquipObject` are hooked: when a left-hand spell is
-  equipped while casting is enabled, the weapon moves to the right hand *before* the engine
-  checks hand exclusivity.
-- Opening the Magic or Favorites menu also moves the weapon pre-emptively, because the menu
-  equips spells through a path that never reaches those hooks; closing the menu without a
-  left-hand spell restores both hands.
-- If a spell still lands in the left hand while the weapon is in `BothHands` (a hotkey mod, a
-  script), the equip event re-slots the weapon into the right hand immediately afterwards.
-  Bound weapons are excluded from that repair, since they dispel on the unequip it would need.
-- The mirrored left-hand entry is cleared through the equip manager, so the game's own
-  bookkeeping stays consistent.
-
-Log: `Documents/My Games/Skyrim Special Edition/SKSE/TwoHandedLeftCast.log`.
+Output: `build/Release/GripSwitch.dll`.

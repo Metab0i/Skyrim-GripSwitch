@@ -21,6 +21,7 @@ add_commonlibsse_plugin(${PROJECT_NAME}
 	VERSION ${PROJECT_VERSION}
 	SOURCES
 		src/PCH.h
+		src/diagnostics.h
 		src/main.cpp
 )
 
