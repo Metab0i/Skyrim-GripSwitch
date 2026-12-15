@@ -30,7 +30,7 @@ Switch an equipped two-handed weapon (physical or bound) between two-handed and 
 [list=1]
 [*]Install with Vortex or Mod Organizer 2 (or extract into [code]Data/[/code]).
 [*]Run [b]Nemesis[/b] (or Pandora), check [b]GripSwitch[/b], update engine, and launch behavior engine.
-[*]Launch Skyrim through SKSE.
+[*]Launch Skyrim through SKSE. [code]Data/SKSE/Plugins/GripSwitch.ini[/code] is created automatically on first launch — no separate INI file is needed.
 [/list]
 
 [size=4][b]Configuration[/b][/size]
