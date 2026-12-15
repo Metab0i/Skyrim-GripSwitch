@@ -50,9 +50,10 @@ Requires CMake 3.21+, MSVC (VS 2022 Build Tools), and vcpkg (`simpleini`, `detou
 ```bash
 cmake -B build -DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
 cmake --build build --config Release
+cmake --build build --config Release --target package_mod
 ```
 
-Output: `build/Release/GripSwitch.dll`.
+Outputs: `build/Release/GripSwitch.dll` and Nexus-ready archive `build/GripSwitch-0.1.0.zip`.
 
 ## Credits
 

@@ -28,3 +28,18 @@ add_commonlibsse_plugin(${PROJECT_NAME}
 target_compile_options(${PROJECT_NAME} PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/PCH.h")
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extern")
 target_link_libraries(${PROJECT_NAME} PRIVATE SimpleIni::SimpleIni optimized ${DETOURS_RELEASE} debug ${DETOURS_DEBUG})
+
+set(PACKAGE_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/package")
+set(PACKAGE_ZIP "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-${PROJECT_VERSION}.zip")
+add_custom_target(package_mod
+	DEPENDS ${PROJECT_NAME}
+	COMMAND ${CMAKE_COMMAND} -E rm -rf "${PACKAGE_STAGE_DIR}" "${PACKAGE_ZIP}"
+	COMMAND ${CMAKE_COMMAND} -E make_directory "${PACKAGE_STAGE_DIR}/SKSE/Plugins"
+	COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:${PROJECT_NAME}>" "${PACKAGE_STAGE_DIR}/SKSE/Plugins/"
+	COMMAND ${CMAKE_COMMAND} -E copy_directory
+		"${CMAKE_CURRENT_SOURCE_DIR}/behavior/Nemesis_Engine/mod/gripswitch"
+		"${PACKAGE_STAGE_DIR}/Nemesis_Engine/mod/gripswitch"
+	COMMAND ${CMAKE_COMMAND} -E chdir "${PACKAGE_STAGE_DIR}"
+		${CMAKE_COMMAND} -E tar cf "${PACKAGE_ZIP}" --format=zip SKSE Nemesis_Engine
+	COMMENT "Packaging ${PACKAGE_ZIP}"
+)
