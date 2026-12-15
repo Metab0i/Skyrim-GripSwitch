@@ -51,7 +51,6 @@ namespace GripSwitch
 
 			toggleKey = static_cast<std::uint32_t>(ini.GetLongValue("General", "iToggleKey", kDefaultKey));
 			toggleDevice = static_cast<std::uint32_t>(ini.GetLongValue("General", "iToggleDevice", kDeviceKeyboard));
-			autoRevertOnSheathe = ini.GetBoolValue("General", "bAutoRevertOnSheathe", false);
 			showNotification = ini.GetBoolValue("General", "bShowNotification", true);
 			debugLogging = ini.GetBoolValue("General", "bDebugLogging", false);
 			Diag::SetEnabled(debugLogging);
@@ -64,7 +63,6 @@ namespace GripSwitch
 			ini.LoadFile(kIniPath);
 			ini.SetLongValue("General", "iToggleKey", static_cast<long>(toggleKey));
 			ini.SetLongValue("General", "iToggleDevice", static_cast<long>(toggleDevice));
-			ini.SetBoolValue("General", "bAutoRevertOnSheathe", autoRevertOnSheathe);
 			ini.SetBoolValue("General", "bShowNotification", showNotification);
 			ini.SetBoolValue("General", "bDebugLogging", debugLogging);
 			ini.SaveFile(kIniPath);
@@ -72,7 +70,6 @@ namespace GripSwitch
 
 		std::uint32_t toggleKey{ static_cast<std::uint32_t>(kDefaultKey) };
 		std::uint32_t toggleDevice{ kDeviceKeyboard };
-		bool          autoRevertOnSheathe{ false };
 		bool          showNotification{ true };
 		bool          debugLogging{ false };
 	};
@@ -620,15 +617,6 @@ namespace GripSwitch
 					SKSE::GetTaskInterface()->AddTask([] { Toggle(); });
 					continue;
 				}
-
-				if (settings.autoRevertOnSheathe && g_armed) {
-					SKSE::GetTaskInterface()->AddTask([] {
-						auto* player = RE::PlayerCharacter::GetSingleton();
-						if (player && !player->AsActorState()->IsWeaponDrawn()) {
-							Disable("sheathed");
-						}
-					});
-				}
 			}
 
 			return RE::BSEventNotifyControl::kContinue;
@@ -799,9 +787,6 @@ namespace GripSwitch
 
 			ImGuiMCP::Separator();
 			if (ImGuiMCP::Checkbox("Show notification", &settings.showNotification)) {
-				settings.Save();
-			}
-			if (ImGuiMCP::Checkbox("Auto revert on sheathe", &settings.autoRevertOnSheathe)) {
 				settings.Save();
 			}
 			if (ImGuiMCP::Checkbox("Debug logging (F4 dumps state)", &settings.debugLogging)) {

@@ -30,7 +30,6 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that switches an 
 [General]
 iToggleKey = 34
 iToggleDevice = 0
-bAutoRevertOnSheathe = false
 bShowNotification = true
 bDebugLogging = false
 ```
