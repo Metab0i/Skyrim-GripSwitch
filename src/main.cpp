@@ -97,6 +97,7 @@ namespace GripSwitch
 		std::atomic<std::uint64_t> g_sheathSeq{ 0 };
 		std::atomic<std::uint64_t> g_boundSheatheDispelUntilMs{ 0 };
 		std::atomic<std::uint64_t> g_suppressRightAutoRestoreMs{ 0 };
+		std::atomic<std::uint64_t> g_pendingRevertSeq{ 0 };
 		std::vector<RE::FormID> g_shiftedForms;
 		std::unordered_set<RE::FormID> g_remembered1H;
 		RE::FormID              g_pendingLeftObj{ 0 };
@@ -284,15 +285,6 @@ namespace GripSwitch
 			return a_weap->IsTwoHandedSword() ? 0.70f : 0.65f;
 		}
 
-		void SyncWeaponSpeed(RE::Actor* a_player, RE::TESObjectWEAP* a_weap)
-		{
-			if (!a_player) return;
-			const float base = (a_weap && a_weap->weaponData.speed > 0.0f) ? a_weap->weaponData.speed : 1.0f;
-			const float av = a_player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kWeaponSpeedMult);
-			const float unscaled = base * (av > 0.0f ? av : 1.0f);
-			a_player->SetGraphVariableFloat("weaponSpeedMult", unscaled);
-		}
-
 		const char* HipSheathNodeName(RE::TESObjectWEAP* a_weap)
 		{
 			if (!a_weap || a_weap->IsTwoHandedSword()) return "WeaponSword";
@@ -430,7 +422,6 @@ namespace GripSwitch
 			a_player->SetGraphVariableInt("iGripSwitchMode", 1);
 			a_player->SetGraphVariableInt("iRightHandType", oneHandInt);
 			a_player->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
-			SyncWeaponSpeed(a_player, a_weap);
 			if (a_notify) {
 				a_player->NotifyAnimationGraph("GripSwitchEvent");
 			}
@@ -465,7 +456,6 @@ namespace GripSwitch
 					if (auto* process = a_player->GetActorRuntimeData().currentProcess) {
 						process->equippedObjects[RE::AIProcess::Hands::kLeft] = prevWeap;
 					}
-					SyncWeaponSpeed(a_player, prevWeap);
 				}
 				Diag::Trace("clear grip quiet ({})", a_reason);
 			}
@@ -492,7 +482,6 @@ namespace GripSwitch
 					a_player->SetGraphVariableInt("iLeftHandType", twoHand);
 					a_player->SetGraphVariableInt("iRightHandEquipped", twoHand);
 					a_player->SetGraphVariableInt("iLeftHandEquipped", twoHand);
-					SyncWeaponSpeed(a_player, prevWeap);
 					MoveSheathedWeaponNode(a_player, prevWeap, false);
 				} else if (!rightNow) {
 					a_player->SetGraphVariableInt("iRightHandType", 0);
@@ -531,7 +520,7 @@ namespace GripSwitch
 						Diag::Trace("grip off: unequipping left-hand '{}' ({:08X}, extra={})",
 							bound->GetName(), bound->GetFormID(), static_cast<const void*>(leftExtra));
 						RE::ActorEquipManager::GetSingleton()->UnequipObject(
-							player, bound, leftExtra, 1, g_slots.left, false, true, true, true);
+							player, bound, leftExtra, 1, g_slots.left, true, true, false, false);
 					}
 				}
 				if (auto* leftMagic = player->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand]) {
@@ -548,7 +537,6 @@ namespace GripSwitch
 				player->SetGraphVariableInt("iLeftHandType", twoHand);
 				player->SetGraphVariableInt("iRightHandEquipped", twoHand);
 				player->SetGraphVariableInt("iLeftHandEquipped", twoHand);
-				SyncWeaponSpeed(player, weap);
 				MoveSheathedWeaponNode(player, weap, false);
 				player->NotifyAnimationGraph("GripSwitchEvent");
 				Diag::Trace("grip off: {:08X} restored to 2H (type={}), mode=0 ({})", id, twoHand, a_reason);
@@ -610,7 +598,6 @@ namespace GripSwitch
 				a_player->SetGraphVariableInt("iLeftHandType", 0);
 				a_player->SetGraphVariableInt("iLeftHandEquipped", 0);
 			}
-			SyncWeaponSpeed(a_player, weap);
 			a_player->NotifyAnimationGraph("GripSwitchEvent");
 
 			Diag::Trace("seamless grip (no form mutation): {:08X} left hand released, mode=1, graphType {} -> {}",
@@ -638,7 +625,41 @@ namespace GripSwitch
 			}
 
 			if (g_armed) {
-				g_remembered1H.erase(g_armed.load());
+				const auto id = g_armed.load();
+				g_remembered1H.erase(id);
+				auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
+				if (auto* leftObj = player->GetEquippedObject(true);
+				    leftObj && leftObj != weap && !leftObj->As<RE::SpellItem>()) {
+					if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
+						const auto seq = ++g_pendingRevertSeq;
+						auto* leftExtra = WornExtra(player, bound);
+						Diag::Trace("toggle 1H->2H: queuing left-hand unequip of '{}' ({:08X}) before revert",
+							bound->GetName(), bound->GetFormID());
+						RE::ActorEquipManager::GetSingleton()->UnequipObject(
+							player, bound, leftExtra, 1, g_slots.left, true, true, false, false);
+						auto waitAndRevert = std::make_shared<std::function<void(int)>>();
+						*waitAndRevert = [id, seq, waitAndRevert](int retriesLeft) {
+							if (g_pendingRevertSeq.load(std::memory_order_acquire) != seq || g_armed.load() != id) {
+								return;
+							}
+							auto* p = RE::PlayerCharacter::GetSingleton();
+							if (!p) return;
+							const bool leftGone = p->GetEquippedObject(true) == nullptr;
+							const bool drawn = p->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn;
+							std::int32_t st = 0;
+							p->GetGraphVariableInt("iState", st);
+							if ((leftGone && drawn && st != 6) || retriesLeft <= 0) {
+								Diag::Trace("toggle 1H->2H: left unequip settled (leftGone={} drawn={} iState={} rem={}), reverting",
+									leftGone, drawn, st, retriesLeft);
+								Disable("toggle");
+								return;
+							}
+							AddDelayedTask(40, [waitAndRevert, retriesLeft] { (*waitAndRevert)(retriesLeft - 1); });
+						};
+						AddDelayedTask(40, [waitAndRevert] { (*waitAndRevert)(25); });
+						return true;
+					}
+				}
 				Disable("toggle");
 				return true;
 			}
