@@ -215,18 +215,20 @@ namespace GripSwitch
 			RE::WEAPON_TYPE    savedAnim{};
 			bool               changedAnim{ false };
 
-			ScopedRightHandSlot(RE::TESObjectWEAP* a_weap, RE::BGSEquipSlot* a_right) : weap(a_weap)
+			ScopedRightHandSlot(RE::TESObjectWEAP* a_weap, RE::BGSEquipSlot* a_right, bool a_changeAnim = true) : weap(a_weap)
 			{
 				if (weap && a_right) {
 					if (weap->GetEquipSlot() != a_right) {
 						savedSlot = weap->GetEquipSlot();
 						weap->SetEquipSlot(a_right);
 					}
-					savedAnim = weap->weaponData.animationType.get();
-					const auto oneHand = OneHandAnimType(weap);
-					if (savedAnim != oneHand) {
-						weap->weaponData.animationType = oneHand;
-						changedAnim = true;
+					if (a_changeAnim) {
+						savedAnim = weap->weaponData.animationType.get();
+						const auto oneHand = OneHandAnimType(weap);
+						if (savedAnim != oneHand) {
+							weap->weaponData.animationType = oneHand;
+							changedAnim = true;
+						}
 					}
 				}
 			}
@@ -454,7 +456,10 @@ namespace GripSwitch
 				a_player->SetGraphVariableInt("iGripSwitchMode", 0);
 				if (prevWeap && a_player->GetEquippedObject(false) == prevWeap) {
 					if (auto* process = a_player->GetActorRuntimeData().currentProcess) {
-						process->equippedObjects[RE::AIProcess::Hands::kLeft] = prevWeap;
+						auto& leftObj = process->equippedObjects[RE::AIProcess::Hands::kLeft];
+						if (!leftObj || leftObj == prevWeap) {
+							leftObj = prevWeap;
+						}
 					}
 				}
 				Diag::Trace("clear grip quiet ({})", a_reason);
@@ -473,22 +478,35 @@ namespace GripSwitch
 			if (a_player) {
 				a_player->SetGraphVariableInt("iGripSwitchMode", 0);
 				auto* rightNow = a_player->GetEquippedObject(false);
+				const auto ws = a_player->AsActorState()->GetWeaponState();
+				const bool sheathed = ws == RE::WEAPON_STATE::kSheathed ||
+				                      ws == RE::WEAPON_STATE::kWantToSheathe ||
+				                      ws == RE::WEAPON_STATE::kSheathing;
 				if (prevWeap && rightNow == prevWeap) {
 					const auto twoHand = static_cast<std::int32_t>(prevWeap->weaponData.animationType.get());
+					bool hasOtherLeft = false;
 					if (auto* process = a_player->GetActorRuntimeData().currentProcess) {
-						process->equippedObjects[RE::AIProcess::Hands::kLeft] = prevWeap;
+						auto& leftObj = process->equippedObjects[RE::AIProcess::Hands::kLeft];
+						if (!leftObj || leftObj == prevWeap) {
+							leftObj = prevWeap;
+						} else {
+							hasOtherLeft = true;
+						}
 					}
 					a_player->SetGraphVariableInt("iRightHandType", twoHand);
-					a_player->SetGraphVariableInt("iLeftHandType", twoHand);
 					a_player->SetGraphVariableInt("iRightHandEquipped", twoHand);
-					a_player->SetGraphVariableInt("iLeftHandEquipped", twoHand);
+					if (!hasOtherLeft) {
+						a_player->SetGraphVariableInt("iLeftHandType", twoHand);
+						a_player->SetGraphVariableInt("iLeftHandEquipped", twoHand);
+					}
 					MoveSheathedWeaponNode(a_player, prevWeap, false);
 				} else if (!rightNow) {
 					a_player->SetGraphVariableInt("iRightHandType", 0);
 					a_player->SetGraphVariableInt("iRightHandEquipped", 0);
 				}
-				a_player->NotifyAnimationGraph("GripSwitchEvent");
-				Diag::Trace("reset grip for switch ({})", a_reason);
+				if (!sheathed) {
+					a_player->NotifyAnimationGraph("GripSwitchEvent");
+				}
 			}
 		}
 
@@ -514,18 +532,24 @@ namespace GripSwitch
 			if (player->GetEquippedObject(false) == weap) {
 				if (auto* leftObj = player->GetEquippedObject(true); leftObj && leftObj != weap && g_slots.ready()) {
 					if (auto* spell = leftObj->As<RE::SpellItem>()) {
+						RE::ActorEquipManager::GetSingleton()->UnequipObject(
+							player, spell, nullptr, 1, g_slots.left, true, true, false, false);
 						player->DeselectSpell(spell);
+						player->SetGraphVariableBool("bMLh_Ready", false);
 					} else if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
 						auto* leftExtra = WornExtra(player, bound);
+						const bool isTorchOrShield = bound->As<RE::TESObjectLIGH>() != nullptr ||
+						                             bound->As<RE::TESObjectARMO>() != nullptr;
 						Diag::Trace("grip off: unequipping left-hand '{}' ({:08X}, extra={})",
 							bound->GetName(), bound->GetFormID(), static_cast<const void*>(leftExtra));
 						RE::ActorEquipManager::GetSingleton()->UnequipObject(
-							player, bound, leftExtra, 1, g_slots.left, true, true, false, false);
+							player, bound, leftExtra, 1, isTorchOrShield ? nullptr : g_slots.left, true, true, false, false);
 					}
 				}
 				if (auto* leftMagic = player->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand]) {
 					if (auto* spell = leftMagic->As<RE::SpellItem>()) {
 						player->DeselectSpell(spell);
+						player->SetGraphVariableBool("bMLh_Ready", false);
 					}
 				}
 				if (auto* process = player->GetActorRuntimeData().currentProcess) {
@@ -560,7 +584,7 @@ namespace GripSwitch
 			}
 		}
 
-		void EnterOneHandedGrip(RE::Actor* a_player, bool a_preserveLeft = false)
+		void EnterOneHandedGrip(RE::Actor* a_player, bool a_preserveLeft = false, bool a_notify = true)
 		{
 			if (!g_armed || g_tracked || !a_player) return;
 			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_armed.load());
@@ -584,13 +608,13 @@ namespace GripSwitch
 
 			if (auto* process = a_player->GetActorRuntimeData().currentProcess) {
 				process->equippedObjects[RE::AIProcess::Hands::kRight] = weap;
-				if (!a_preserveLeft || process->equippedObjects[RE::AIProcess::Hands::kLeft] == weap) {
+				if (process->equippedObjects[RE::AIProcess::Hands::kLeft] == weap) {
 					process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
 				}
 			}
 
 			const auto* leftNow = a_player->GetEquippedObject(true);
-			const bool clearLeftGraph = !a_preserveLeft || !leftNow || leftNow == weap;
+			const bool clearLeftGraph = !leftNow || leftNow == weap;
 			a_player->SetGraphVariableInt("iGripSwitchMode", 1);
 			a_player->SetGraphVariableInt("iRightHandType", oneHandInt);
 			a_player->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
@@ -598,8 +622,9 @@ namespace GripSwitch
 				a_player->SetGraphVariableInt("iLeftHandType", 0);
 				a_player->SetGraphVariableInt("iLeftHandEquipped", 0);
 			}
-			a_player->NotifyAnimationGraph("GripSwitchEvent");
-
+			if (a_notify) {
+				a_player->NotifyAnimationGraph("GripSwitchEvent");
+			}
 			Diag::Trace("seamless grip (no form mutation): {:08X} left hand released, mode=1, graphType {} -> {}",
 				g_tracked, twoHand, oneHandInt);
 			Diag::LogGraph("grip");
@@ -628,23 +653,38 @@ namespace GripSwitch
 				const auto id = g_armed.load();
 				g_remembered1H.erase(id);
 				auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
-				if (auto* leftObj = player->GetEquippedObject(true);
-				    leftObj && leftObj != weap && !leftObj->As<RE::SpellItem>()) {
+				if (auto* leftObj = player->GetEquippedObject(true); leftObj && leftObj != weap) {
 					if (auto* bound = leftObj->As<RE::TESBoundObject>()) {
 						const auto seq = ++g_pendingRevertSeq;
-						auto* leftExtra = WornExtra(player, bound);
-						Diag::Trace("toggle 1H->2H: queuing left-hand unequip of '{}' ({:08X}) before revert",
-							bound->GetName(), bound->GetFormID());
+						const bool isSpell = leftObj->As<RE::SpellItem>() != nullptr;
+						const bool isTorchOrShield = leftObj->As<RE::TESObjectLIGH>() != nullptr ||
+						                             leftObj->As<RE::TESObjectARMO>() != nullptr;
+						auto* leftExtra = isSpell ? nullptr : WornExtra(player, bound);
+						const RE::BGSEquipSlot* unequipSlot = isTorchOrShield ? nullptr : g_slots.left;
+						Diag::Trace("toggle 1H->2H: queuing left-hand unequip of '{}' ({:08X}, spell={}) before revert",
+							bound->GetName(), bound->GetFormID(), isSpell);
 						RE::ActorEquipManager::GetSingleton()->UnequipObject(
-							player, bound, leftExtra, 1, g_slots.left, true, true, false, false);
+							player, bound, leftExtra, 1, unequipSlot, true, true, false, false);
+						if (isSpell) {
+							player->SetGraphVariableBool("bMLh_Ready", false);
+						}
 						auto waitAndRevert = std::make_shared<std::function<void(int)>>();
-						*waitAndRevert = [id, seq, waitAndRevert](int retriesLeft) {
+						*waitAndRevert = [id, seq, isSpell, waitAndRevert](int retriesLeft) {
 							if (g_pendingRevertSeq.load(std::memory_order_acquire) != seq || g_armed.load() != id) {
 								return;
 							}
 							auto* p = RE::PlayerCharacter::GetSingleton();
 							if (!p) return;
-							const bool leftGone = p->GetEquippedObject(true) == nullptr;
+							if (isSpell && retriesLeft == 22) {
+								if (auto* lm = p->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand]) {
+									if (auto* sp = lm->As<RE::SpellItem>()) {
+										p->DeselectSpell(sp);
+										p->SetGraphVariableBool("bMLh_Ready", false);
+									}
+								}
+							}
+							const bool leftGone = p->GetEquippedObject(true) == nullptr &&
+							                      p->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand] == nullptr;
 							const bool drawn = p->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn;
 							std::int32_t st = 0;
 							p->GetGraphVariableInt("iState", st);
@@ -699,23 +739,31 @@ namespace GripSwitch
 		{
 			const bool isPlayer = a_actor == RE::PlayerCharacter::GetSingleton();
 			bool reassertAfter = false;
+			RE::TESObjectWEAP* scopedUnequipWeap = nullptr;
 			if (isPlayer && (g_armed || g_tracked) && a_object && g_slots.ready()) {
 				if (auto* weap = a_object->As<RE::TESObjectWEAP>()) {
 					const bool isTracked = weap->GetFormID() == g_tracked || weap->GetFormID() == g_armed.load();
 					if (isTracked) {
 						Diag::Trace("OnUnequipObject: clearing 1H grip for {:08X} '{}' before vanilla unequip",
 							weap->GetFormID(), weap->GetName());
-						const auto ws = a_actor->AsActorState()->GetWeaponState();
-						const bool sheathing = ws == RE::WEAPON_STATE::kSheathed ||
-						                       ws == RE::WEAPON_STATE::kWantToSheathe ||
-						                       ws == RE::WEAPON_STATE::kSheathing;
-						if (weap->IsBound() || sheathing) {
-							ClearGripQuiet(a_actor, weap, "weapon unequipped");
+						const auto* leftObj = a_actor->GetEquippedObject(true);
+						const bool hasOtherLeft = leftObj && leftObj != weap;
+						if (hasOtherLeft) {
+							scopedUnequipWeap = weap;
+							a_slot = g_slots.right;
 						} else {
-							ResetGripForSwitch(a_actor, "weapon unequipped");
-						}
-						if (a_slot && a_slot->GetFormID() == g_slots.right->GetFormID()) {
-							a_slot = g_slots.both;
+							const auto ws = a_actor->AsActorState()->GetWeaponState();
+							const bool sheathing = ws == RE::WEAPON_STATE::kSheathed ||
+							                       ws == RE::WEAPON_STATE::kWantToSheathe ||
+							                       ws == RE::WEAPON_STATE::kSheathing;
+							if (weap->IsBound() || sheathing) {
+								ClearGripQuiet(a_actor, weap, "weapon unequipped");
+							} else {
+								ResetGripForSwitch(a_actor, "weapon unequipped");
+							}
+							if (a_slot && a_slot->GetFormID() == g_slots.right->GetFormID()) {
+								a_slot = g_slots.both;
+							}
 						}
 					} else if (g_tracked && !weap->IsBound()) {
 						reassertAfter = true;
@@ -724,8 +772,15 @@ namespace GripSwitch
 					reassertAfter = true;
 				}
 			}
-			const bool result = g_unequipObject(a_manager, a_actor, a_object, a_extra, a_count, a_slot,
-				a_queue, a_force, a_sound, a_apply, a_slotToReplace);
+			bool result = false;
+			{
+				ScopedRightHandSlot guard(scopedUnequipWeap, g_slots.right, false);
+				result = g_unequipObject(a_manager, a_actor, a_object, a_extra, a_count, a_slot,
+					a_queue, a_force, a_sound, a_apply, a_slotToReplace);
+			}
+			if (scopedUnequipWeap) {
+				ClearGripQuiet(a_actor, scopedUnequipWeap, "weapon unequipped (left preserved)");
+			}
 			if (reassertAfter) {
 				SKSE::GetTaskInterface()->AddTask([] {
 					auto* player = RE::PlayerCharacter::GetSingleton();
@@ -748,12 +803,16 @@ namespace GripSwitch
 			if (isPlayer && (g_armed || g_tracked) && a_object && g_slots.ready()) {
 				const bool isLeftSlot = a_slot && g_slots.left && a_slot->GetFormID() == g_slots.left->GetFormID();
 				const bool isRightSlot = a_slot && g_slots.right && a_slot->GetFormID() == g_slots.right->GetFormID();
-				if (g_tracked && isRightSlot && ::GetTickCount64() < g_suppressRightAutoRestoreMs.load(std::memory_order_acquire)) {
+				const bool isTorch = a_object->As<RE::TESObjectLIGH>() != nullptr;
+				const auto* armor = a_object->As<RE::TESObjectARMO>();
+				const bool isShield = armor && armor->HasPartOf(RE::BIPED_MODEL::BipedObjectSlot::kShield);
+				if (g_tracked && isRightSlot && !isTorch && !isShield &&
+				    ::GetTickCount64() < g_suppressRightAutoRestoreMs.load(std::memory_order_acquire)) {
 					Diag::Trace("blocked vanilla auto-restore of '{}' into RightHand while in 1H grip",
 						a_object->GetName());
 					return;
 				}
-				if (g_tracked && isLeftSlot) {
+				if (g_tracked && (isLeftSlot || isTorch || isShield)) {
 					g_suppressRightAutoRestoreMs.store(::GetTickCount64() + 150, std::memory_order_release);
 				}
 				if (auto* weap = a_object->As<RE::TESObjectWEAP>()) {
@@ -805,32 +864,30 @@ namespace GripSwitch
 					}
 				}
 			}
+			RE::TESObjectWEAP* rememberedWeap = nullptr;
+			std::int32_t rememberedOneHand = 0;
 			if (isPlayer && !g_armed && !g_tracked && a_object && g_slots.ready() && Settings::Get().rememberGrip) {
 				if (auto* weap = a_object->As<RE::TESObjectWEAP>()) {
 					const bool leftOnly = a_slot && g_slots.left && a_slot->GetFormID() == g_slots.left->GetFormID();
 					if (!leftOnly && !weap->IsBound() &&
 						(weap->IsTwoHandedSword() || weap->IsTwoHandedAxe()) &&
 						g_remembered1H.contains(weap->GetFormID())) {
-						g_pendingLeftObj = 0;
-						g_pendingLeftSpell = 0;
-						if (auto* leftNow = a_actor->GetEquippedObject(true); leftNow && leftNow != weap) {
-							const auto* eqType = leftNow->As<RE::BGSEquipType>();
-							if (!eqType || eqType->GetEquipSlot() != g_slots.both) {
-								if (auto* sp = leftNow->As<RE::SpellItem>()) {
-									g_pendingLeftSpell = sp->GetFormID();
-									g_pendingLeftExpireMs = ::GetTickCount64() + 2500;
-								} else if (auto* obj = leftNow->As<RE::TESBoundObject>()) {
-									g_pendingLeftObj = obj->GetFormID();
-									g_pendingLeftExpireMs = ::GetTickCount64() + 2500;
-								}
-							}
-						}
+						rememberedWeap = weap;
+						rememberedOneHand = static_cast<std::int32_t>(OneHandAnimType(weap));
+						a_slot = g_slots.right;
+						g_armed = weap->GetFormID();
+						g_tracked = weap->GetFormID();
+						g_oarOneHandType.store(static_cast<std::int8_t>(rememberedOneHand), std::memory_order_release);
+						g_swingSpeedScale.store(OneHandSpeedScale(weap), std::memory_order_release);
+						a_actor->SetGraphVariableInt("iGripSwitchMode", 1);
+						a_actor->SetGraphVariableInt("iRightHandType", rememberedOneHand);
+						a_actor->SetGraphVariableInt("iRightHandEquipped", rememberedOneHand);
 					}
 				}
 			}
 
-			RE::TESObjectWEAP* protectTracked = nullptr;
-			if (isPlayer && g_tracked && a_object && g_slots.ready()) {
+			RE::TESObjectWEAP* protectTracked = rememberedWeap;
+			if (!protectTracked && isPlayer && g_tracked && a_object && g_slots.ready()) {
 				if (auto* tracked = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
 					tracked && a_object != tracked) {
 					protectTracked = tracked;
@@ -840,7 +897,29 @@ namespace GripSwitch
 				ScopedRightHandSlot guard(protectTracked, g_slots.right);
 				g_equipObject(a_manager, a_actor, a_object, a_extra, a_count, a_slot, a_queue, a_force, a_sound, a_apply);
 			}
-			if (protectTracked) {
+			if (rememberedWeap) {
+				if (a_actor->GetEquippedObject(false) == rememberedWeap) {
+					ShiftProcessEquipSlots(a_actor, rememberedWeap, g_slots.right);
+					if (auto* process = a_actor->GetActorRuntimeData().currentProcess) {
+						process->equippedObjects[RE::AIProcess::Hands::kRight] = rememberedWeap;
+						if (process->equippedObjects[RE::AIProcess::Hands::kLeft] == rememberedWeap) {
+							process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
+						}
+					}
+					a_actor->SetGraphVariableInt("iGripSwitchMode", 1);
+					a_actor->SetGraphVariableInt("iRightHandType", rememberedOneHand);
+					a_actor->SetGraphVariableInt("iRightHandEquipped", rememberedOneHand);
+					ScheduleSheathToHip(rememberedWeap->GetFormID(), 0);
+					Diag::Trace("equipped remembered 1H weapon {:08X} '{}' directly in 1H grip (type={})",
+						rememberedWeap->GetFormID(), rememberedWeap->GetName(), rememberedOneHand);
+				} else {
+					g_armed.store(0);
+					g_tracked = 0;
+					g_oarOneHandType.store(0, std::memory_order_release);
+					g_swingSpeedScale.store(1.0f, std::memory_order_release);
+					a_actor->SetGraphVariableInt("iGripSwitchMode", 0);
+				}
+			} else if (protectTracked) {
 				SKSE::GetTaskInterface()->AddTask([] {
 					auto* player = RE::PlayerCharacter::GetSingleton();
 					auto* tracked = g_tracked ? RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked) : nullptr;
@@ -875,28 +954,32 @@ namespace GripSwitch
 			}
 
 			const auto ws = player->AsActorState()->GetWeaponState();
-			if (ws == RE::WEAPON_STATE::kSheathed ||
-				ws == RE::WEAPON_STATE::kWantToSheathe ||
-				ws == RE::WEAPON_STATE::kSheathing) {
+			if (ws == RE::WEAPON_STATE::kWantToSheathe || ws == RE::WEAPON_STATE::kSheathing) {
 				return;
 			}
 
-			if (ws == RE::WEAPON_STATE::kDrawn) {
-				AttachHipWeaponToHand(player, weap);
-			}
-			if (!IsWeaponAttachedToHand(player, weap)) {
-				if (a_retriesLeft > 0) {
-					AddDelayedTask(30, [a_weapId, a_seq, next = a_retriesLeft - 1, a_source] {
-						TryApplyRememberedGrip(a_weapId, a_seq, next, a_source);
-					});
+			if (ws == RE::WEAPON_STATE::kSheathed) {
+				g_armed = a_weapId;
+				EnterOneHandedGrip(player, true, false);
+				MoveSheathedWeaponNode(player, weap, true);
+				Diag::Trace("applied remembered 1H grip while sheathed for {:08X} '{}' ({})",
+					a_weapId, weap->GetName(), a_source);
+			} else {
+				if (ws == RE::WEAPON_STATE::kDrawn) {
+					AttachHipWeaponToHand(player, weap);
 				}
-				return;
+				if (!IsWeaponAttachedToHand(player, weap)) {
+					if (a_retriesLeft > 0) {
+						AddDelayedTask(30, [a_weapId, a_seq, next = a_retriesLeft - 1, a_source] {
+							TryApplyRememberedGrip(a_weapId, a_seq, next, a_source);
+						});
+					}
+					return;
+				}
+				g_armed = a_weapId;
+				EnterOneHandedGrip(player, true, true);
+				Diag::Trace("applied remembered 1H grip for {:08X} '{}' ({})", a_weapId, weap->GetName(), a_source);
 			}
-
-			g_armed = a_weapId;
-			EnterOneHandedGrip(player);
-			Diag::Trace("applied remembered 1H grip for {:08X} '{}' ({})", a_weapId, weap->GetName(), a_source);
-
 			if (::GetTickCount64() <= g_pendingLeftExpireMs) {
 				const auto leftSpellId = std::exchange(g_pendingLeftSpell, 0u);
 				const auto leftObjId = std::exchange(g_pendingLeftObj, 0u);
@@ -984,7 +1067,10 @@ namespace GripSwitch
 					if (weap->IsBound()) {
 						if (g_tracked == id || g_armed.load() == id) {
 							g_boundSheatheDispelUntilMs.store(::GetTickCount64() + 2000, std::memory_order_release);
-							ClearGripQuiet(player, weap, "bound weapon sheathed");
+							const auto* leftObj = player->GetEquippedObject(true);
+							if (!leftObj || leftObj == weap) {
+								ClearGripQuiet(player, weap, "bound weapon sheathed");
+							}
 						}
 					} else if (g_tracked == id || (Settings::Get().rememberGrip && g_remembered1H.contains(id))) {
 						ScheduleSheathToHip(id, 0);
@@ -1057,6 +1143,52 @@ namespace GripSwitch
 			RE::BSTEventSource<RE::ActorInventoryEvent>*);
 		BoundProcessEventFn g_boundProcessEvent{};
 
+		void RestorePreservedLeftHand(RE::Actor* a_player, RE::FormID a_leftId)
+		{
+			if (!a_player || !a_leftId) return;
+			auto* form = RE::TESForm::LookupByID(a_leftId);
+			if (!form) return;
+			std::int32_t leftType = 0;
+			if (form->As<RE::TESObjectLIGH>()) {
+				leftType = 11;
+			} else if (auto* armor = form->As<RE::TESObjectARMO>();
+			           armor && armor->HasPartOf(RE::BIPED_MODEL::BipedObjectSlot::kShield)) {
+				leftType = 10;
+			} else if (auto* weap = form->As<RE::TESObjectWEAP>()) {
+				leftType = static_cast<std::int32_t>(weap->weaponData.animationType.get());
+			} else if (form->As<RE::SpellItem>()) {
+				leftType = 9;
+			}
+			if (leftType == 0) return;
+
+			bool stillEquipped = a_player->GetEquippedObject(true) == form;
+			if (!stillEquipped) {
+				if (auto* inv = a_player->GetInventoryChanges(); inv && inv->entryList) {
+					for (auto* entry : *inv->entryList) {
+						if (entry && entry->object == form && entry->IsWorn()) {
+							stillEquipped = true;
+							break;
+						}
+					}
+				}
+			}
+			if (!stillEquipped) return;
+
+			if (auto* process = a_player->GetActorRuntimeData().currentProcess) {
+				if (process->equippedObjects[RE::AIProcess::Hands::kLeft] != form) {
+					process->equippedObjects[RE::AIProcess::Hands::kLeft] = form;
+				}
+			}
+			std::int32_t curLt = 0;
+			a_player->GetGraphVariableInt("iLeftHandType", curLt);
+			if (curLt != leftType) {
+				a_player->SetGraphVariableInt("iLeftHandType", leftType);
+				a_player->SetGraphVariableInt("iLeftHandEquipped", leftType);
+				Diag::Trace("preserved left-hand {:08X} '{}' (lt {} -> {}) after bound dispel",
+					a_leftId, form->GetName(), curLt, leftType);
+			}
+		}
+
 		RE::BSEventNotifyControl OnBoundInventoryEvent(
 			RE::BSTEventSink<RE::ActorInventoryEvent>* a_sink,
 			const RE::ActorInventoryEvent* a_event,
@@ -1075,11 +1207,29 @@ namespace GripSwitch
 						Diag::Trace("BoundItemEffect::ProcessEvent event={} left={} castingSource={} tracked={:08X} sheatheWin={}",
 							ev, isLeftHand, static_cast<int>(effect->castingSource), g_tracked, inSheatheWindow);
 						if (ev == 2) {
+							RE::FormID preservedLeftId = 0;
+							RE::FormID trackedId = 0;
 							if (trackedBound) {
+								trackedId = trackedWeap->GetFormID();
 								g_boundSheatheDispelUntilMs.store(::GetTickCount64() + 2000, std::memory_order_release);
-								ClearGripQuiet(actor, trackedWeap, "bound weapon sheathed (inv)");
+								if (auto* leftObj = actor->GetEquippedObject(true); leftObj && leftObj != trackedWeap) {
+									preservedLeftId = leftObj->GetFormID();
+								} else {
+									ClearGripQuiet(actor, trackedWeap, "bound weapon sheathed (inv)");
+								}
 							}
 							effect->Dispel(false);
+							if (preservedLeftId) {
+								AddDelayedTask(80, [trackedId, preservedLeftId] {
+									auto* player = RE::PlayerCharacter::GetSingleton();
+									if (!player) return;
+									if (g_tracked == trackedId || g_armed.load() == trackedId) {
+										auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(trackedId);
+										ClearGripQuiet(player, w, "bound weapon sheathed (post-dispel)");
+									}
+									RestorePreservedLeftHand(player, preservedLeftId);
+								});
+							}
 						} else if (trackedBound && isLeftHand) {
 							Diag::Trace("blocked BoundItemEffect dispel for left-hand equip while in 1H grip");
 							return RE::BSEventNotifyControl::kContinue;
