@@ -871,15 +871,26 @@ namespace GripSwitchTests
 				Check(stDrawn.bones3P.weaponHand > 0, a_when + ": weapon not attached to 3P Weapon hand bone after draw");
 				CheckNoH2H(stDrawn, a_when + " after draw");
 
-				// Count BeginWeaponDraw events to detect double-draw cut-off
+				// Count BeginWeaponDraw events to detect double-draw cut-off & check draw animation type
 				auto evs = GetEventsSnapshot();
 				int drawStarts = 0;
+				std::int32_t drawRt = -1;
 				for (std::size_t i = markDraw; i < evs.size(); ++i) {
 					if (evs[i].tag == "BeginWeaponDraw") {
+						if (drawStarts == 0) {
+							drawRt = evs[i].rt;
+						}
 						++drawStarts;
 					}
 				}
 				Check(drawStarts == 1, a_when + ": expected 1 BeginWeaponDraw, got " + std::to_string(drawStarts));
+				if (a_expect1H && a_sheathOnHip) {
+					Check(drawRt == 1 || drawRt == 2 || drawRt == 4,
+						a_when + ": expected 1H hip-draw animation (rt=1/2/4), got rt=" + std::to_string(drawRt));
+				} else {
+					Check(drawRt == 5 || drawRt == 6,
+						a_when + ": expected 2H back-draw animation (rt=5/6), got rt=" + std::to_string(drawRt));
+				}
 
 				if (a_expect1H) {
 					Check(stDrawn.graph3P.mode == 1, a_when + ": expected 3P iGripSwitchMode==1 after draw");
@@ -1100,6 +1111,10 @@ namespace GripSwitchTests
 				t.Check(st.leftForm == kFlamesSpell, "Flames should be in left hand");
 				t.CheckNoH2H(st, "auto-grip spell");
 				t.CheckCanSwing("auto-grip spell swing", true);
+				t.CheckSheatheAndUnsheathe("auto-grip spell back", true, false, false);
+				auto stAfterSpellDraw = CaptureState();
+				t.Check(stAfterSpellDraw.leftForm == kFlamesSpell, "Flames should remain equipped after back sheathe/unsheathe");
+				t.CheckCanSwing("auto-grip spell after back draw", false);
 
 				UnequipSpell(kFlamesSpell, kLeftHandSlot);
 				SleepMs(600);
