@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(GripSwitch VERSION 1.2.0 LANGUAGES CXX)
+project(GripSwitch VERSION 1.2.1 LANGUAGES CXX)
 
 include(FetchContent)
 
@@ -35,6 +35,7 @@ add_commonlibsse_plugin(${PROJECT_NAME}
 		src/PCH.h
 		src/diagnostics.h
 		src/main.cpp
+		src/test_ipc.h
 )
 
 target_compile_options(${PROJECT_NAME} PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/PCH.h")
@@ -55,3 +56,19 @@ add_custom_target(package_mod
 		${CMAKE_COMMAND} -E tar cf "${PACKAGE_ZIP}" --format=zip SKSE Nemesis_Engine
 	COMMENT "Packaging ${PACKAGE_ZIP}"
 )
+
+option(GRIPSWITCH_BUILD_TESTS "Build the in-game SKSE automated test plugin (GripSwitchTests.dll)" ON)
+if (GRIPSWITCH_BUILD_TESTS)
+	add_commonlibsse_plugin(GripSwitchTests
+		AUTHOR "Metab0i"
+		NAME "GripSwitchTests"
+		DESCRIPTION "In-game automated test runner for GripSwitch."
+		VERSION ${PROJECT_VERSION}
+		SOURCES
+			src/PCH.h
+			src/test_ipc.h
+			tests/plugin/test_runner.cpp
+	)
+	target_compile_options(GripSwitchTests PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/PCH.h")
+	target_include_directories(GripSwitchTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()

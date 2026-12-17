@@ -1,0 +1,34 @@
+#pragma once
+
+#include <cstdint>
+
+namespace GripSwitchIPC
+{
+	inline constexpr const char* kPluginName = "GripSwitch";
+	inline constexpr const char* kTestPluginName = "GripSwitchTests";
+
+	enum MessageType : std::uint32_t
+	{
+		kToggleGrip = 1,
+		kSetSettings = 2,
+		kQueryState = 3,
+		kClearRemembered = 4,
+	};
+
+	struct TestSettings
+	{
+		bool rememberGrip;
+		bool autoGripSwitch;
+		bool sheathOnHip;
+	};
+
+	struct TestState
+	{
+		std::uint32_t armed;
+		std::uint32_t tracked;
+		std::int8_t   oarOneHandType;
+		bool          autoSwitched;
+		float         swingSpeedScale;
+		std::uint32_t rememberedCount;
+	};
+}
