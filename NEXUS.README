@@ -8,11 +8,11 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 
 [b]Configurable Features[/b]
 [list]
-[*]Rebindable grip toggle hotkey (default: [b]G[/b]; supports any keyboard key or mouse button).
-[*]Auto-grip switch (off by default): automatically switches to 1H when equipping a left-hand spell, shield, torch, or off-hand weapon, and reverts to 2H when the left hand is unequipped.
-[*]1H sheathing position (hip sheathing off by default): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable [b]Sheathe 1H grip on hip[/b] ([code]bSheathOnHip = true[/code]) to sheathe on the hip with 1H animations.
-[*]Remember weapon grip (on by default): persists 1H grip per physical weapon across unequip/re-equip and saves via SKSE cosave (bound weapons are excluded).
-[*]On-screen grip notifications (on by default) and optional debug logging (off by default).
+[*]Rebindable grip toggle hotkey ([font=Courier New]iToggleKey = 34[/font] / [b]G[/b], [font=Courier New]iToggleDevice = 0[/font] / keyboard): supports any keyboard key or mouse button.
+[*]Auto-grip switch ([font=Courier New]bAutoGripSwitch = true[/font], on by default): automatically switches to 1H when equipping a left-hand spell, shield, torch, or off-hand weapon, and reverts to 2H when the left hand is unequipped.
+[*]1H sheathing position ([font=Courier New]bSheathOnHip = false[/font], hip sheathing off by default): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable [b]Sheathe 1H grip on hip[/b] ([font=Courier New]bSheathOnHip = true[/font]) to sheathe on the hip with 1H animations.
+[*]Remember weapon grip ([font=Courier New]bRememberWeaponGrip = true[/font], on by default): persists 1H grip per physical weapon across unequip/re-equip and saves via SKSE cosave (bound weapons are excluded).
+[*]On-screen grip notifications ([font=Courier New]bShowNotification = true[/font], on by default) and optional debug logging ([font=Courier New]bDebugLogging = false[/font], off by default).
 [/list]
 
 [b]Other Features[/b]
@@ -40,13 +40,13 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 
 [size=4][b]Installation[/b][/size]
 [list=1]
-[*]Install with Vortex or Mod Organizer 2 (or extract into [code]Data/[/code]).
+[*]Install with Vortex or Mod Organizer 2 (or extract into [font=Courier New]Data/[/font]).
 [*]Run [b]Nemesis[/b] (or Pandora), check [b]GripSwitch[/b], update engine, and launch behavior engine.
 [*]Launch Skyrim through SKSE.
 [/list]
 
 [size=4][b]Configuration[/b][/size]
-Configure in-game via [b]SKSE Menu Framework -> GripSwitch -> Settings[/b], or edit [code]Data/SKSE/Plugins/GripSwitch.ini[/code]. If [code]Data/SKSE/Plugins/GripSwitch.ini[/code] does not already exist, it is automatically generated on first launch with default settings (and saved whenever settings are changed in SKSE Menu Framework), so no separate INI file is needed.
+Configure in-game via [b]SKSE Menu Framework -> GripSwitch -> Settings[/b], or edit [font=Courier New]Data/SKSE/Plugins/GripSwitch.ini[/font] under [font=Courier New][General][/font] (works without SKSE Menu Framework). If [font=Courier New]Data/SKSE/Plugins/GripSwitch.ini[/font] does not already exist, it is automatically generated on first launch with default settings (and saved whenever settings are changed in SKSE Menu Framework), so no separate INI file is needed.
 
 [size=4][b]Source[/b][/size]
 [url=https://github.com/Metab0i/Skyrim-GripSwitch]GitHub: Metab0i/Skyrim-GripSwitch[/url]

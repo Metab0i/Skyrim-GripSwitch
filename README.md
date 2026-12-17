@@ -10,11 +10,11 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 
 ### Configurable Features
 
-- **Rebindable grip toggle hotkey** (default: `G`; supports any keyboard key or mouse button).
-- **Auto-grip switch** *(off by default)*: automatically switches a wielded 2H weapon to 1H when equipping a left-hand spell, shield, torch, or 1H weapon (and vice versa), and reverts back to 2H when the left hand is unequipped.
-- **1H sheathing position** *(hip sheathing off by default)*: sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable **Sheathe 1H grip on hip** (`bSheathOnHip = true`) to sheathe on the hip with 1H animations.
-- **Remember weapon grip** *(on by default)*: remembers 1H grip per physical weapon across unequip/re-equip and saves/loads via SKSE cosave serialization (bound weapons are excluded).
-- **Notifications & debug logging**: toggleable HUD notifications (`bShowNotification = true`) and diagnostic logging (`bDebugLogging = false` + `F4` state dump), all configurable in SKSE Menu Framework or `Data/SKSE/Plugins/GripSwitch.ini`.
+- **Rebindable grip toggle hotkey** (`iToggleKey = 34` / `G`, `iToggleDevice = 0` / keyboard): supports any keyboard key or mouse button.
+- **Auto-grip switch** (`bAutoGripSwitch = true`, *on by default*): automatically switches a wielded 2H weapon to 1H when equipping a left-hand spell, shield, torch, or 1H weapon (and vice versa), and reverts back to 2H when the left hand is unequipped.
+- **1H sheathing position** (`bSheathOnHip = false`, *hip sheathing off by default*): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable **Sheathe 1H grip on hip** (`bSheathOnHip = true`) to sheathe on the hip with 1H animations.
+- **Remember weapon grip** (`bRememberWeaponGrip = true`, *on by default*): remembers 1H grip per physical weapon across unequip/re-equip and saves/loads via SKSE cosave serialization (bound weapons are excluded).
+- **Notifications & debug logging** (`bShowNotification = true`, `bDebugLogging = false`): toggleable HUD notifications and diagnostic logging (`F4` state dump), all configurable in SKSE Menu Framework or `Data/SKSE/Plugins/GripSwitch.ini` under `[General]`.
 
 ### Other Features
 
@@ -47,7 +47,7 @@ iToggleKey = 34
 iToggleDevice = 0
 bShowNotification = true
 bRememberWeaponGrip = true
-bAutoGripSwitch = false
+bAutoGripSwitch = true
 bSheathOnHip = false
 bDebugLogging = false
 ```

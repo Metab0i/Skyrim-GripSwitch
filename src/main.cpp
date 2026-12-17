@@ -55,7 +55,7 @@ namespace GripSwitch
 			toggleDevice = static_cast<std::uint32_t>(ini.GetLongValue("General", "iToggleDevice", kDeviceKeyboard));
 			showNotification = ini.GetBoolValue("General", "bShowNotification", true);
 			rememberGrip = ini.GetBoolValue("General", "bRememberWeaponGrip", true);
-			autoGripSwitch = ini.GetBoolValue("General", "bAutoGripSwitch", false);
+			autoGripSwitch = ini.GetBoolValue("General", "bAutoGripSwitch", true);
 			sheathOnHip = ini.GetBoolValue("General", "bSheathOnHip", false);
 			debugLogging = ini.GetBoolValue("General", "bDebugLogging", false);
 			Diag::SetEnabled(debugLogging);
@@ -80,7 +80,7 @@ namespace GripSwitch
 		std::uint32_t toggleDevice{ kDeviceKeyboard };
 		bool          showNotification{ true };
 		bool          rememberGrip{ true };
-		bool          autoGripSwitch{ false };
+		bool          autoGripSwitch{ true };
 		bool          sheathOnHip{ false };
 		bool          debugLogging{ false };
 	};
