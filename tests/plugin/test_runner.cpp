@@ -35,6 +35,7 @@ namespace GripSwitchTests
 		constexpr RE::FormID kIronShield = 0x00012EB6;     // Shield
 		constexpr RE::FormID kTorch = 0x0001D4EC;          // Torch
 		constexpr RE::FormID kFlamesSpell = 0x00012FCD;    // Flames
+		constexpr RE::FormID kHealingSpell = 0x00012FCC;   // Healing
 		constexpr RE::FormID kBoundBattleaxeSpell = 0x000211EC;
 		constexpr RE::FormID kBoundSwordSpell = 0x000211EB;
 
@@ -275,6 +276,7 @@ namespace GripSwitchTests
 			std::string                leftName;
 			bool                       isFirstPerson{ false };
 			int                        boundEffectCount{ 0 };
+			int                        boundInventoryCount{ 0 };
 			float                      weaponSpeedMult{ 0.0f };
 			GripSwitchIPC::TestState   modState{};
 			GraphSnapshot              graph3P;
@@ -390,6 +392,13 @@ namespace GripSwitchTests
 						}
 					}
 				}
+				for (auto& [obj, data] : player->GetInventory()) {
+					if (obj && data.first > 0) {
+						if (auto* w = obj->As<RE::TESObjectWEAP>(); w && w->IsBound()) {
+							s.boundInventoryCount += data.first;
+						}
+					}
+				}
 				s.weaponSpeedMult = player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kWeaponSpeedMult);
 				s.modState = QueryModStateOnGameThread();
 
@@ -459,7 +468,7 @@ namespace GripSwitchTests
 						player->AddObjectToContainer(obj, nullptr, 1, nullptr);
 					}
 				}
-				const RE::FormID spells[] = { kFlamesSpell, kBoundBattleaxeSpell, kBoundSwordSpell };
+				const RE::FormID spells[] = { kFlamesSpell, kHealingSpell, kBoundBattleaxeSpell, kBoundSwordSpell };
 				for (auto id : spells) {
 					if (auto* sp = RE::TESForm::LookupByID<RE::SpellItem>(id)) {
 						if (!player->HasSpell(sp)) {
@@ -809,6 +818,118 @@ namespace GripSwitchTests
 				Check(started, a_when + ": block never reached blockStartOut");
 				Check(stopped, a_when + ": block never reached blockStop");
 			}
+			void CheckCanSwingLeft(const std::string& a_when)
+			{
+				const auto mark = EventMark();
+				SendAnimEvent("attackStartLeftHand");
+				bool sawSwing = false;
+				bool sawStop = false;
+				const auto deadline = NowMs() + 2500;
+				while (NowMs() < deadline) {
+					SleepMs(50);
+					auto evs = GetEventsSnapshot();
+					for (std::size_t i = mark; i < evs.size(); ++i) {
+						if (evs[i].tag == "weaponLeftSwing" || evs[i].tag == "HitFrame") {
+							sawSwing = true;
+						}
+						if (sawSwing && evs[i].tag == "attackStop") {
+							sawStop = true;
+						}
+					}
+					if (sawSwing && sawStop) {
+						break;
+					}
+				}
+				Check(sawSwing, a_when + ": left swing never reached weaponLeftSwing/HitFrame");
+				Check(sawStop, a_when + ": left swing never reached attackStop");
+			}
+
+			void CheckCanCastSpell(const std::string& a_when, bool a_leftHand)
+			{
+				const auto mark = EventMark();
+				const char* beginEvt = a_leftHand ? "BeginCastLeft" : "BeginCastRight";
+				const char* fireEvt = a_leftHand ? "MLh_SpellFire_Event" : "MRh_SpellFire_Event";
+				const char* prefix = a_leftHand ? "mlh_" : "mrh_";
+				const auto source = a_leftHand
+					? RE::MagicSystem::CastingSource::kLeftHand
+					: RE::MagicSystem::CastingSource::kRightHand;
+
+				const auto slot = a_leftHand
+					? RE::Actor::SlotTypes::kLeftHand
+					: RE::Actor::SlotTypes::kRightHand;
+				bool hasSpell = false;
+				RunOnGameThread([&] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					if (!player) {
+						return;
+					}
+					auto* sp = player->GetActorRuntimeData().selectedSpells[slot];
+					auto* caster = player->GetMagicCaster(source);
+					hasSpell = (sp != nullptr && caster != nullptr);
+					if (hasSpell) {
+						caster->SetCurrentSpell(sp);
+						caster->RequestCastImpl();
+					}
+				});
+				Check(hasSpell, a_when + ": no selectedSpell or MagicCaster in hand");
+				if (!hasSpell) {
+					return;
+				}
+
+				bool sawCast = false;
+				const auto deadline = NowMs() + 1200;
+				while (NowMs() < deadline) {
+					SleepMs(60);
+					auto evs = GetEventsSnapshot();
+					for (std::size_t i = mark; i < evs.size(); ++i) {
+						if (evs[i].tag == beginEvt || evs[i].tag == fireEvt) {
+							sawCast = true;
+							break;
+						}
+					}
+					if (!sawCast) {
+						auto stMid = CaptureState();
+						for (const auto& c : stMid.graph3P.clips) {
+							const auto lc = ToLower(c);
+							if (lc.find(prefix) != std::string::npos &&
+							    (lc.find("con") != std::string::npos ||
+							     lc.find("cast") != std::string::npos ||
+							     lc.find("charge") != std::string::npos ||
+							     lc.find("release") != std::string::npos ||
+							     lc.find("ready") != std::string::npos)) {
+								sawCast = true;
+								break;
+							}
+						}
+					}
+					if (sawCast) {
+						break;
+					}
+				}
+				RunOnGameThread([&] {
+					if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+						if (auto* caster = player->GetMagicCaster(source)) {
+							caster->InterruptCast(true);
+						}
+					}
+				});
+				SleepMs(150);
+				auto stPost = CaptureState();
+				const bool hasSpellClip = ClipsContainAny(stPost.graph3P.clips, { prefix });
+				Check(sawCast, a_when + ": spell cast never triggered (" + beginEvt + "/" + fireEvt + ")");
+				Check(hasSpellClip, a_when + ": 3P graph missing " + std::string(prefix) + " spell clip (acting like fist?)");
+			}
+
+			void CheckCanDrawBow(const std::string& a_when)
+			{
+				const auto mark = EventMark();
+				SendAnimEvent("bowAttackStart");
+				const bool drew = WaitForEvent("bowDraw", 1200, mark) || WaitForEvent("arrowAttach", 300, mark);
+				SendAnimEvent("bowReset");
+				SleepMs(200);
+				Check(drew, a_when + ": bow never reached bowDraw/arrowAttach");
+			}
+
 
 			void CheckSheatheAndUnsheathe(const std::string& a_when, bool a_expect1H, bool a_sheathOnHip, MoveMode a_drawMove)
 			{
@@ -970,6 +1091,8 @@ namespace GripSwitchTests
 				auto st = CaptureState();
 				Check(st.boundEffectCount == 0,
 					a_when + ": bound 2H effect did not dispel on sheathe (boundEffectCount=" + std::to_string(st.boundEffectCount) + ")");
+				Check(st.boundInventoryCount == 0,
+					a_when + ": bound 2H weapon still present in inventory after sheathe (boundInventoryCount=" + std::to_string(st.boundInventoryCount) + ")");
 				Check(st.rightForm == 0,
 					a_when + ": bound 2H weapon still equipped in right hand after sheathe (" + st.rightName + ")");
 				Check(st.bones3P.weaponHand == 0 && st.bones3P.weaponBack == 0 &&
@@ -986,6 +1109,42 @@ namespace GripSwitchTests
 						Check(st.graph3P.lt == 10, a_when + ": iLeftHandType should remain 10 (shield) after bound dispel");
 					}
 				}
+
+				// Concrete dispel check: re-enter fighting stance and verify no ghost bound weapon unsheathes
+				DrawAndWait(true);
+				SleepMs(200);
+				auto stRedraw = CaptureState();
+				Check(stRedraw.boundEffectCount == 0,
+					a_when + " (re-draw): bound effect reappeared on entering fighting stance");
+				Check(stRedraw.boundInventoryCount == 0,
+					a_when + " (re-draw): bound weapon still exists in inventory on entering fighting stance");
+				Check(stRedraw.rightForm == 0,
+					a_when + " (re-draw): ghost bound weapon unsheathed on entering fighting stance (" + stRedraw.rightName + ")");
+				Check(stRedraw.bones3P.weaponHand == 0 && stRedraw.bones3P.weaponBack == 0 &&
+				      stRedraw.bones3P.weaponMace == 0 && stRedraw.bones3P.weaponAxe == 0 && stRedraw.bones3P.weaponSword == 0,
+					a_when + " (re-draw): ghost bound weapon geometry appeared on 3P bones on entering fighting stance");
+				Check(stRedraw.graph3P.rt == 0,
+					a_when + " (re-draw): expected bare right hand (rt=0) after bound dispel, got rt=" + std::to_string(stRedraw.graph3P.rt));
+				Check(stRedraw.graph3P.mode == 0,
+					a_when + " (re-draw): iGripSwitchMode should remain 0 on re-draw after bound dispel");
+				if (a_expectedLeftForm != 0) {
+					Check(stRedraw.leftForm == a_expectedLeftForm,
+						a_when + " (re-draw): expected left-hand item to remain equipped on re-draw");
+					if (a_expectedLeftForm == kIronShield) {
+						Check(stRedraw.bones3P.shield > 0 && stRedraw.graph3P.lt == 10,
+							a_when + " (re-draw): shield should remain active (lt=10, SHIELD bone) on re-draw");
+					} else if (a_expectedLeftForm == kTorch) {
+						Check((stRedraw.bones3P.torch > 0 || stRedraw.bones3P.shield > 0) && stRedraw.graph3P.lt == 11,
+							a_when + " (re-draw): torch should remain active (lt=11, torch/shield bone) on re-draw");
+					} else if (a_expectedLeftForm == kFlamesSpell) {
+						Check(stRedraw.graph3P.lt == 9,
+							a_when + " (re-draw): left spell should remain active (lt=9) on re-draw");
+					} else if (a_expectedLeftForm == kIronDagger) {
+						Check(stRedraw.graph3P.lt == 2,
+							a_when + " (re-draw): left dagger should remain active (lt=2) on re-draw");
+					}
+				}
+				DrawAndWait(false);
 			}
 		};
 
@@ -1933,6 +2092,256 @@ namespace GripSwitchTests
 				t.CheckBoundSheatheDispel("bound 2H + Flames running sheathe", true, false, kFlamesSpell, MoveMode::kRunning);
 			} });
 
+			// --- Full 16-loadout transition matrix helpers ---
+			enum class HandKind
+			{
+				kEmpty,
+				kWeapon,
+				kSpell,
+				kArmorOrLight,
+				kBow
+			};
+
+			struct LoadoutSpec
+			{
+				const char*  name;
+				HandKind     rightKind;
+				RE::FormID   rightId;
+				HandKind     leftKind;
+				RE::FormID   leftId;
+				std::int32_t expectedRt;
+				std::int32_t expectedLt;
+				bool         canSwingRight;
+				bool         canBlockShield;
+			};
+
+			static const LoadoutSpec kAllLoadouts[] = {
+				{ "fist_fist",    HandKind::kEmpty,  0,            HandKind::kEmpty,        0,             0,  0, true,  false },
+				{ "spell_fist",   HandKind::kSpell,  kFlamesSpell, HandKind::kEmpty,        0,             9,  0, false, false },
+				{ "fist_spell",   HandKind::kEmpty,  0,            HandKind::kSpell,        kFlamesSpell,  0,  9, true,  false },
+				{ "spell_spell",  HandKind::kSpell,  kFlamesSpell, HandKind::kSpell,        kHealingSpell, 9,  9, false, false },
+				{ "1h_fist",      HandKind::kWeapon, kIronSword,   HandKind::kEmpty,        0,             1,  0, true,  false },
+				{ "fist_1h",      HandKind::kEmpty,  0,            HandKind::kWeapon,       kIronDagger,   0,  2, true,  false },
+				{ "1h_spell",     HandKind::kWeapon, kIronSword,   HandKind::kSpell,        kFlamesSpell,  1,  9, true,  false },
+				{ "spell_1h",     HandKind::kSpell,  kFlamesSpell, HandKind::kWeapon,       kIronDagger,   9,  2, false, false },
+				{ "1h_1h",        HandKind::kWeapon, kIronSword,   HandKind::kWeapon,       kIronDagger,   1,  2, true,  false },
+				{ "1h_torch",     HandKind::kWeapon, kIronSword,   HandKind::kArmorOrLight, kTorch,        1, 11, true,  false },
+				{ "shield_fist",  HandKind::kEmpty,  0,            HandKind::kArmorOrLight, kIronShield,   0, 10, true,  true  },
+				{ "shield_1h",    HandKind::kWeapon, kIronSword,   HandKind::kArmorOrLight, kIronShield,   1, 10, true,  true  },
+				{ "shield_spell", HandKind::kSpell,  kFlamesSpell, HandKind::kArmorOrLight, kIronShield,   9, 10, false, true  },
+				{ "torch_fist",   HandKind::kEmpty,  0,            HandKind::kArmorOrLight, kTorch,        0, 11, true,  false },
+				{ "torch_spell",  HandKind::kSpell,  kFlamesSpell, HandKind::kArmorOrLight, kTorch,        9, 11, false, false },
+				{ "bow",          HandKind::kBow,    kHuntingBow,  HandKind::kEmpty,        0,             7,  7, false, false },
+			};
+
+			auto applyTargetLoadout = [](const LoadoutSpec& L, RE::FormID source2HId, bool unequipSourceFirst) {
+				if (unequipSourceFirst && source2HId != 0) {
+					UnequipItem(source2HId, 0);
+					SleepMs(250);
+				}
+				if (L.rightKind == HandKind::kBow) {
+					EquipItemAndWait(L.rightId, kBothHandsSlot);
+					return;
+				}
+				if (L.rightKind == HandKind::kWeapon) {
+					EquipItemAndWait(L.rightId, kRightHandSlot);
+				} else if (L.rightKind == HandKind::kSpell) {
+					EquipSpellAndWait(L.rightId, kRightHandSlot);
+				} else if (!unequipSourceFirst && source2HId != 0) {
+					if (L.leftKind == HandKind::kWeapon || L.leftKind == HandKind::kArmorOrLight) {
+						EquipItemAndWait(L.leftId, kLeftHandSlot);
+					} else if (L.leftKind == HandKind::kSpell) {
+						EquipSpellAndWait(L.leftId, kLeftHandSlot);
+					}
+					auto cur = CaptureState();
+					if (cur.rightForm == source2HId) {
+						UnequipItem(source2HId, 0);
+						SleepMs(300);
+					}
+					return;
+				}
+
+				if (L.leftKind == HandKind::kWeapon || L.leftKind == HandKind::kArmorOrLight) {
+					EquipItemAndWait(L.leftId, kLeftHandSlot);
+				} else if (L.leftKind == HandKind::kSpell) {
+					EquipSpellAndWait(L.leftId, kLeftHandSlot);
+				}
+			};
+
+			auto verifyTargetLoadout = [](TestContext& t, const std::string& label, const LoadoutSpec& L, bool expectBoundDispelled) {
+				auto st = CaptureState();
+				if (st.weaponState != 3) {
+					DrawAndWait(true);
+					SleepMs(150);
+					st = CaptureState();
+				}
+				t.Check(st.graph3P.mode == 0, label + ": iGripSwitchMode should be 0");
+				t.Check(st.modState.tracked == 0 && st.modState.armed == 0, label + ": modState tracked/armed should be 0");
+				if (expectBoundDispelled) {
+					t.Check(st.boundEffectCount == 0,
+						label + ": bound effect must be dispelled (boundEffectCount=" + std::to_string(st.boundEffectCount) + ")");
+					t.Check(st.boundInventoryCount == 0,
+						label + ": bound weapon must be removed from inventory (boundInventoryCount=" + std::to_string(st.boundInventoryCount) + ")");
+				}
+				t.Check(st.rightForm == L.rightId,
+					label + ": rightForm mismatch (got '" + st.rightName + "')");
+				if (L.rightKind != HandKind::kBow) {
+					t.Check(st.leftForm == L.leftId,
+						label + ": leftForm mismatch (got '" + st.leftName + "')");
+				}
+				t.Check(st.graph3P.rt == L.expectedRt,
+					label + ": expected 3P rt=" + std::to_string(L.expectedRt) + ", got " + std::to_string(st.graph3P.rt));
+				t.Check(st.graph3P.lt == L.expectedLt,
+					label + ": expected 3P lt=" + std::to_string(L.expectedLt) + ", got " + std::to_string(st.graph3P.lt));
+				if (L.rightKind == HandKind::kEmpty || L.rightKind == HandKind::kSpell) {
+					t.Check(st.bones3P.weaponHand == 0 && st.bones3P.weaponBack == 0,
+						label + ": unexpected 3P weapon geometry still attached (hand/back) when right hand has no weapon");
+				}
+				if (L.leftId == kIronShield) {
+					t.Check(st.bones3P.shield > 0, label + ": shield missing from SHIELD bone");
+				} else if (L.leftId == kTorch) {
+					t.Check(st.bones3P.torch > 0 || st.bones3P.shield > 0, label + ": torch missing from Torch/SHIELD bone");
+				}
+				// Functional action verification for EVERY equipped hand (catches false-positive "equipped but acts like fist")
+				if (L.rightKind == HandKind::kBow) {
+					t.CheckCanDrawBow(label + " bow draw");
+				} else {
+					if (L.rightKind == HandKind::kWeapon) {
+						t.CheckCanSwing(label + " R-weapon swing", MoveMode::kStanding);
+					} else if (L.rightKind == HandKind::kEmpty) {
+						t.CheckCanSwing(label + " R-fist swing", MoveMode::kStanding);
+					} else if (L.rightKind == HandKind::kSpell) {
+						t.CheckCanCastSpell(label + " R-spell cast", false);
+					}
+
+					if (L.leftKind == HandKind::kWeapon) {
+						t.CheckCanSwingLeft(label + " L-weapon swing");
+					} else if (L.leftKind == HandKind::kEmpty && L.rightKind == HandKind::kEmpty) {
+						t.CheckCanSwingLeft(label + " L-fist swing");
+					} else if (L.leftKind == HandKind::kSpell) {
+						t.CheckCanCastSpell(label + " L-spell cast", true);
+					} else if (L.leftId == kIronShield) {
+						t.CheckCanBlock(label + " L-shield block");
+					} else if (L.leftId == kTorch) {
+						t.CheckCanBlock(label + " L-torch block");
+					}
+				}
+			};
+
+			suite.push_back({ "25_loadout_matrix_from_2h_mode", [=](TestContext& t) {
+				for (const auto& L : kAllLoadouts) {
+					ResetPlayerClean();
+					SetSettings(false, false, false);
+					EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+					DrawAndWait(true);
+					applyTargetLoadout(L, kIronWarhammer, false);
+					SleepMs(200);
+					verifyTargetLoadout(t, std::string("2H->") + L.name, L, false);
+				}
+			} });
+
+			suite.push_back({ "26_loadout_matrix_from_1h_mode", [=](TestContext& t) {
+				for (const auto& L : kAllLoadouts) {
+					ResetPlayerClean();
+					SetSettings(true, true, false);
+					EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+					DrawAndWait(true);
+					ToggleGrip();
+					SleepMs(350);
+					applyTargetLoadout(L, kIronWarhammer, false);
+					SleepMs(200);
+					verifyTargetLoadout(t, std::string("1H->") + L.name, L, false);
+				}
+			} });
+
+			suite.push_back({ "27_loadout_matrix_unequip_then_equip", [=](TestContext& t) {
+				for (bool startIn1H : { false, true }) {
+					const std::string prefix = startIn1H ? "1H_unequip->" : "2H_unequip->";
+					for (const auto& L : kAllLoadouts) {
+						ResetPlayerClean();
+						SetSettings(true, true, false);
+						EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+						DrawAndWait(true);
+						if (startIn1H) {
+							ToggleGrip();
+							SleepMs(350);
+						}
+						applyTargetLoadout(L, kIronWarhammer, true);
+						SleepMs(200);
+						verifyTargetLoadout(t, prefix + L.name, L, false);
+					}
+				}
+			} });
+
+			suite.push_back({ "28_bound_2h_dispel_and_loadout_matrix", [=](TestContext& t) {
+				auto summonBound2H = []() -> RE::FormID {
+					const auto mark = EventMark();
+					CastBoundSpell(kBoundBattleaxeSpell, false);
+					if (WaitForEvent("weaponDraw", 2500, mark)) {
+						const auto post = EventMark();
+						WaitForEvent("attackStop", 2500, post);
+					}
+					SleepMs(250);
+					return CaptureState().rightForm;
+				};
+
+				// Part A: Concrete dispel + re-draw check across ALL off-hand types & both sheathOnHip modes
+				struct BoundOffhandCase
+				{
+					const char* label;
+					HandKind    kind;
+					RE::FormID  leftId;
+				};
+				const BoundOffhandCase offhandCases[] = {
+					{ "empty",  HandKind::kEmpty,        0            },
+					{ "shield", HandKind::kArmorOrLight, kIronShield  },
+					{ "torch",  HandKind::kArmorOrLight, kTorch       },
+					{ "spell",  HandKind::kSpell,        kFlamesSpell },
+					{ "dagger", HandKind::kWeapon,       kIronDagger  },
+				};
+				for (bool autoGrip : { true, false }) {
+					for (bool sheathOnHip : { false, true }) {
+						for (const auto& oc : offhandCases) {
+							if (!autoGrip && oc.leftId != kIronShield) {
+								continue;  // cover manual-1H + shield dispel/re-draw in both hip & back modes
+							}
+							ResetPlayerClean();
+							SetSettings(true, autoGrip, sheathOnHip);
+							summonBound2H();
+							if (!autoGrip || oc.kind == HandKind::kEmpty) {
+								ToggleGrip();
+								SleepMs(350);
+							}
+							if (oc.kind == HandKind::kSpell) {
+								EquipSpellAndWait(oc.leftId, kLeftHandSlot);
+							} else if (oc.kind != HandKind::kEmpty) {
+								EquipItemAndWait(oc.leftId, kLeftHandSlot);
+							}
+							const std::string tag = std::string(autoGrip ? "bound auto 1H+" : "bound manual 1H+") +
+								oc.label + (sheathOnHip ? " (hip)" : " (back)");
+							t.CheckBoundSheatheDispel(tag, true, sheathOnHip, oc.leftId, MoveMode::kStanding);
+						}
+					}
+				}
+
+				// Part B: Bound 2H (from 2H mode and 1H mode) -> full 16-loadout transitions
+				for (bool startIn1H : { false, true }) {
+					const std::string prefix = startIn1H ? "bound1H->" : "bound2H->";
+					for (const auto& L : kAllLoadouts) {
+						ResetPlayerClean();
+						SetSettings(false, startIn1H, false);
+						const RE::FormID boundId = summonBound2H();
+						if (startIn1H) {
+							ToggleGrip();
+							SleepMs(350);
+						}
+						applyTargetLoadout(L, boundId, false);
+						SleepMs(250);
+						verifyTargetLoadout(t, prefix + L.name, L, true);
+					}
+				}
+			} });
+
 			return suite;
 		}
 
@@ -1970,6 +2379,7 @@ namespace GripSwitchTests
 					out << "            \"ws\": " << s.weaponState << ", \"1p\": " << (s.isFirstPerson ? "true" : "false")
 					    << ", \"right\": \"" << JsonEscape(s.rightName) << "\", \"left\": \"" << JsonEscape(s.leftName)
 					    << "\", \"bound_fx\": " << s.boundEffectCount
+					    << ", \"bound_inv\": " << s.boundInventoryCount
 					    << ", \"rt3\": " << s.graph3P.rt << ", \"re3\": " << s.graph3P.re << ", \"lt3\": " << s.graph3P.lt
 					    << ", \"mode3\": " << s.graph3P.mode << ", \"iState3\": " << s.graph3P.iState
 					    << ", \"rt1\": " << s.graph1P.rt << ", \"re1\": " << s.graph1P.re << ", \"lt1\": " << s.graph1P.lt

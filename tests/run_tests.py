@@ -94,7 +94,7 @@ def print_report(data: dict) -> int:
             st = f.get("state", {})
             print(
                 f"            ws={st.get('ws')} 1p={st.get('1p')} right={st.get('right')!r} left={st.get('left')!r} "
-                f"bound_fx={st.get('bound_fx')} "
+                f"bound_fx={st.get('bound_fx')} bound_inv={st.get('bound_inv')} "
                 f"3P(rt={st.get('rt3')},re={st.get('re3')},lt={st.get('lt3')},m={st.get('mode3')},iSt={st.get('iState3')}) "
                 f"1P(rt={st.get('rt1')},re={st.get('re1')},lt={st.get('lt1')},m={st.get('mode1')})"
             )
