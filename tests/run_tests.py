@@ -169,13 +169,20 @@ def main() -> int:
         saw_process = False
         while time.time() < deadline:
             if results_path.is_file():
-                # Brief wait to ensure flush completes
-                time.sleep(0.4)
-                break
+                try:
+                    partial = json.loads(results_path.read_text(encoding="utf-8"))
+                    if partial.get("complete", False):
+                        time.sleep(0.3)
+                        break
+                except (OSError, json.JSONDecodeError):
+                    pass
             running = skyrim_running()
             if running:
                 saw_process = True
             elif saw_process:
+                if results_path.is_file():
+                    print("WARNING: SkyrimSE.exe exited before completing all tests; showing partial results:")
+                    break
                 print("ERROR: SkyrimSE.exe exited before writing test results!", file=sys.stderr)
                 return 2
             time.sleep(1.0)

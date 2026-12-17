@@ -512,10 +512,39 @@ namespace GripSwitchTests
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				auto* sp = RE::TESForm::LookupByID<RE::SpellItem>(a_spellId);
 				auto* slot = RE::TESForm::LookupByID<RE::BGSEquipSlot>(a_slotId);
-				if (player && sp && slot) {
-					RE::ActorEquipManager::GetSingleton()->UnequipObject(player, sp, nullptr, 1, slot, false, false, false, false, nullptr);
+				if (player && sp) {
+					player->DeselectSpell(sp);
+					if (slot) {
+						RE::ActorEquipManager::GetSingleton()->UnequipObject(player, sp, nullptr, 1, slot, false, false, false, false, nullptr);
+					}
 				}
 			});
+		}
+
+		void EquipItemAndWait(RE::FormID a_formId, RE::FormID a_slotId)
+		{
+			const auto mark = EventMark();
+			EquipItem(a_formId, a_slotId);
+			if (WaitForEvent("weaponDraw", 1800, mark)) {
+				const auto postDraw = EventMark();
+				WaitForEvent("attackStop", 2000, postDraw);
+			} else {
+				WaitForEvent("attackStop", 1000, mark);
+			}
+			SleepMs(150);
+		}
+
+		void EquipSpellAndWait(RE::FormID a_spellId, RE::FormID a_slotId)
+		{
+			const auto mark = EventMark();
+			EquipSpell(a_spellId, a_slotId);
+			if (WaitForEvent("weaponDraw", 1800, mark)) {
+				const auto postDraw = EventMark();
+				WaitForEvent("attackStop", 2000, postDraw);
+			} else {
+				WaitForEvent("attackStop", 1000, mark);
+			}
+			SleepMs(150);
 		}
 
 		void CastBoundSpell(RE::FormID a_spellId, bool a_leftHand)
@@ -579,10 +608,19 @@ namespace GripSwitchTests
 			});
 		}
 
-		void SetMoveVec(float a_x, float a_y)
+		enum class MoveMode
+		{
+			kStanding,
+			kWalking,
+			kRunning,
+			kErratic
+		};
+
+		void SetMoveVec(float a_x, float a_y, bool a_running = true)
 		{
 			RunOnGameThread([=] {
 				if (auto* pc = RE::PlayerControls::GetSingleton()) {
+					pc->data.running = a_running;
 					pc->data.moveInputVec.x = a_x;
 					pc->data.moveInputVec.y = a_y;
 				}
@@ -591,7 +629,7 @@ namespace GripSwitchTests
 
 		void ResetPlayerClean()
 		{
-			SetMoveVec(0.0f, 0.0f);
+			SetMoveVec(0.0f, 0.0f, true);
 			SetCamera(false);
 			SetSettings(false, false, true);
 			ClearRemembered();
@@ -611,6 +649,13 @@ namespace GripSwitchTests
 				if (auto* l = player->GetEquippedObject(true)) {
 					if (auto* bo = l->As<RE::TESBoundObject>()) {
 						mgr->UnequipObject(player, bo, nullptr, 1, lSlot, false, false, false, false, nullptr);
+					}
+				}
+				for (auto slotIdx : { RE::Actor::SlotTypes::kLeftHand, RE::Actor::SlotTypes::kRightHand }) {
+					if (auto* magic = player->GetActorRuntimeData().selectedSpells[slotIdx]) {
+						if (auto* sp = magic->As<RE::SpellItem>()) {
+							player->DeselectSpell(sp);
+						}
 					}
 				}
 				// Dispel any lingering bound weapon effects
@@ -689,12 +734,24 @@ namespace GripSwitchTests
 				Check(!h2h1, a_when + ": 1P entered h2h clip");
 			}
 
-			void CheckCanSwing(const std::string& a_when, bool a_erraticMove)
+			void CheckCanSwing(const std::string& a_when, MoveMode a_move)
 			{
+				static constexpr float kErraticDirs[4][2] = {
+					{ -1.0f,  1.0f },  // strafe left + forward
+					{  1.0f, -1.0f },  // strafe right + back
+					{ -1.0f, -1.0f },  // strafe left + back
+					{  1.0f,  1.0f }   // strafe right + forward
+				};
 				const auto mark = EventMark();
-				if (a_erraticMove) {
-					SetMoveVec(-1.0f, 0.35f);
-					SleepMs(60);
+				if (a_move == MoveMode::kWalking) {
+					SetMoveVec(0.0f, 1.0f, false);
+					SleepMs(120);
+				} else if (a_move == MoveMode::kRunning) {
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(120);
+				} else if (a_move == MoveMode::kErratic) {
+					SetMoveVec(kErraticDirs[0][0], kErraticDirs[0][1], true);
+					SleepMs(80);
 				}
 				SendAnimEvent("attackStart");
 
@@ -702,14 +759,14 @@ namespace GripSwitchTests
 				bool sawStop = false;
 				int  preHitCount = 0;
 				const auto deadline = NowMs() + 3500;
-				int step = 0;
+				int step = 1;
 				while (NowMs() < deadline) {
-					if (a_erraticMove) {
-						const float dir = (step % 2 == 0) ? 1.0f : -1.0f;
-						SetMoveVec(dir, (step % 3 == 0) ? 0.5f : -0.3f);
+					if (a_move == MoveMode::kErratic) {
+						const auto& d = kErraticDirs[step % 4];
+						SetMoveVec(d[0], d[1], true);
 						++step;
 					}
-					SleepMs(60);
+					SleepMs(50);
 					auto evs = GetEventsSnapshot();
 					preHitCount = 0;
 					for (std::size_t i = mark; i < evs.size(); ++i) {
@@ -727,13 +784,18 @@ namespace GripSwitchTests
 						break;
 					}
 				}
-				if (a_erraticMove) {
-					SetMoveVec(0.0f, 0.0f);
+				if (a_move != MoveMode::kStanding) {
+					SetMoveVec(0.0f, 0.0f, true);
 					SleepMs(120);
 				}
-				Check(sawSwing, a_when + (a_erraticMove ? ": erratic-move swing never reached weaponSwing/HitFrame" : ": swing never reached weaponSwing/HitFrame"));
-				Check(sawStop, a_when + (a_erraticMove ? ": erratic-move swing never reached attackStop" : ": swing never reached attackStop"));
+				Check(sawSwing, a_when + ": swing never reached weaponSwing/HitFrame");
+				Check(sawStop, a_when + ": swing never reached attackStop");
 				Check(preHitCount <= 2, a_when + ": swing re-initiated repeatedly (preHitFrame=" + std::to_string(preHitCount) + ")");
+			}
+
+			void CheckCanSwing(const std::string& a_when, bool a_erraticMove)
+			{
+				CheckCanSwing(a_when, a_erraticMove ? MoveMode::kErratic : MoveMode::kStanding);
 			}
 
 			void CheckCanBlock(const std::string& a_when)
@@ -748,7 +810,7 @@ namespace GripSwitchTests
 				Check(stopped, a_when + ": block never reached blockStop");
 			}
 
-			void CheckSheatheAndUnsheathe(const std::string& a_when, bool a_expect1H, bool a_sheathOnHip, bool a_runOnDraw)
+			void CheckSheatheAndUnsheathe(const std::string& a_when, bool a_expect1H, bool a_sheathOnHip, MoveMode a_drawMove)
 			{
 				// Sheathe
 				const auto markSheathe = EventMark();
@@ -756,6 +818,22 @@ namespace GripSwitchTests
 				const bool sheathed = WaitForEvent("WeaponSheathe", 2500, markSheathe);
 				SleepMs(350);
 				Check(sheathed, a_when + ": WeaponSheathe did not fire");
+				auto sheatheEvs = GetEventsSnapshot();
+				std::int32_t sheatheRt = -1;
+				for (std::size_t i = markSheathe; i < sheatheEvs.size(); ++i) {
+					if (sheatheEvs[i].tag == "BeginWeaponSheathe") {
+						sheatheRt = sheatheEvs[i].rt;
+						break;
+					}
+				}
+				if (a_expect1H && a_sheathOnHip) {
+					Check(sheatheRt == 1 || sheatheRt == 2 || sheatheRt == 4,
+						a_when + ": expected 1H hip-sheathe animation (rt=1/2/4), got rt=" + std::to_string(sheatheRt));
+				} else {
+					Check(sheatheRt == 5 || sheatheRt == 6,
+						a_when + ": expected 2H back-sheathe animation (rt=5/6), got rt=" + std::to_string(sheatheRt));
+				}
+
 
 				auto stSheathed = CaptureState();
 				if (a_expect1H && a_sheathOnHip) {
@@ -767,10 +845,13 @@ namespace GripSwitchTests
 					Check(stSheathed.bones3P.weaponBack > 0, a_when + ": expected weapon on WeaponBack when 2H or sheathOnHip=false");
 				}
 
-				// Unsheathe (standing or running)
+				// Unsheathe (standing, walking, or running)
 				const auto markDraw = EventMark();
-				if (a_runOnDraw) {
-					SetMoveVec(0.0f, 1.0f);
+				if (a_drawMove == MoveMode::kWalking) {
+					SetMoveVec(0.0f, 1.0f, false);
+					SleepMs(150);
+				} else if (a_drawMove == MoveMode::kRunning) {
+					SetMoveVec(0.0f, 1.0f, true);
 					SleepMs(150);
 				}
 				DrawWeapon(true);
@@ -781,8 +862,8 @@ namespace GripSwitchTests
 				}
 				SleepMs(200);
 				auto stDrawn = CaptureState();
-				if (a_runOnDraw) {
-					SetMoveVec(0.0f, 0.0f);
+				if (a_drawMove != MoveMode::kStanding) {
+					SetMoveVec(0.0f, 0.0f, true);
 					SleepMs(150);
 				}
 
@@ -803,10 +884,15 @@ namespace GripSwitchTests
 				if (a_expect1H) {
 					Check(stDrawn.graph3P.mode == 1, a_when + ": expected 3P iGripSwitchMode==1 after draw");
 					const bool has2HRunOrIdle = ClipsContainAny(stDrawn.graph3P.clips, { "2hm_idle", "2hw_idle", "2hm_run", "2hw_run", "2hm_walk", "2hw_walk" });
-					Check(!has2HRunOrIdle, a_when + (a_runOnDraw ? ": 2H hold/locomotion clip active during running 1H unsheathe" : ": 2H idle clip active after 1H unsheathe"));
+					Check(!has2HRunOrIdle, a_when + ": 2H hold/locomotion clip active after 1H unsheathe");
 				} else {
 					Check(stDrawn.graph3P.mode == 0, a_when + ": expected 3P iGripSwitchMode==0 in 2H mode");
 				}
+			}
+
+			void CheckSheatheAndUnsheathe(const std::string& a_when, bool a_expect1H, bool a_sheathOnHip, bool a_runOnDraw)
+			{
+				CheckSheatheAndUnsheathe(a_when, a_expect1H, a_sheathOnHip, a_runOnDraw ? MoveMode::kRunning : MoveMode::kStanding);
 			}
 		};
 
@@ -945,8 +1031,7 @@ namespace GripSwitchTests
 				SleepMs(250);
 				DrawAndWait(true);
 
-				EquipItem(kTorch, kLeftHandSlot);
-				SleepMs(550);
+				EquipItemAndWait(kTorch, kLeftHandSlot);
 				auto st = CaptureState();
 				t.Check(st.graph3P.mode == 1, "auto-grip torch should enter 1H");
 				t.Check(st.leftForm == kTorch, "torch should be in left hand");
@@ -974,8 +1059,7 @@ namespace GripSwitchTests
 				SleepMs(250);
 				DrawAndWait(true);
 
-				EquipItem(kIronShield, kLeftHandSlot);
-				SleepMs(550);
+				EquipItemAndWait(kIronShield, kLeftHandSlot);
 				auto st = CaptureState();
 				t.Check(st.graph3P.mode == 1, "auto-grip shield should enter 1H");
 				t.Check(st.graph3P.lt == 10, "3P iLeftHandType should be 10 (shield)");
@@ -1010,8 +1094,7 @@ namespace GripSwitchTests
 				SleepMs(250);
 				DrawAndWait(true);
 
-				EquipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(550);
+				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
 				auto st = CaptureState();
 				t.Check(st.graph3P.mode == 1, "auto-grip spell should enter 1H");
 				t.Check(st.leftForm == kFlamesSpell, "Flames should be in left hand");
@@ -1032,8 +1115,7 @@ namespace GripSwitchTests
 				SleepMs(250);
 				DrawAndWait(true);
 
-				EquipItem(kIronDagger, kLeftHandSlot);
-				SleepMs(550);
+				EquipItemAndWait(kIronDagger, kLeftHandSlot);
 				auto st = CaptureState();
 				t.Check(st.graph3P.mode == 1, "auto-grip dagger should enter 1H");
 				t.Check(st.leftForm == kIronDagger, "dagger should be in left hand");
@@ -1063,8 +1145,7 @@ namespace GripSwitchTests
 				t.CheckCanSwing("bound 2H 1H swing", true);
 				t.CheckCanBlock("bound 2H 1H block");
 
-				EquipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(500);
+				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
 				auto stSp = CaptureState();
 				t.Check(stSp.boundEffectCount == 1, "bound 2H must not dispel on left-hand spell equip");
 				t.Check(stSp.leftForm == kFlamesSpell, "Flames should be in left hand");
@@ -1088,8 +1169,7 @@ namespace GripSwitchTests
 				CastBoundSpell(kBoundBattleaxeSpell, false);
 				SleepMs(1400);
 
-				EquipItem(kTorch, kLeftHandSlot);
-				SleepMs(550);
+				EquipItemAndWait(kTorch, kLeftHandSlot);
 				auto stT = CaptureState();
 				t.Check(stT.graph3P.mode == 1, "bound 2H auto-grip torch should enter 1H");
 				t.Check(stT.boundEffectCount == 1, "bound 2H should not dispel on auto-grip torch");
@@ -1098,8 +1178,7 @@ namespace GripSwitchTests
 				t.CheckCanSwing("bound 2H after auto-revert from torch", false);
 				t.CheckCanBlock("bound 2H block after auto-revert from torch");
 
-				EquipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(550);
+				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
 				auto stS = CaptureState();
 				t.Check(stS.graph3P.mode == 1, "bound 2H auto-grip spell should enter 1H");
 				t.Check(stS.boundEffectCount == 1, "bound 2H should not dispel on auto-grip spell");
@@ -1107,6 +1186,26 @@ namespace GripSwitchTests
 				SleepMs(600);
 				t.CheckCanSwing("bound 2H after auto-revert from spell", false);
 				t.CheckCanBlock("bound 2H block after auto-revert from spell");
+
+				// Bound 2H back-sheathe with sheathOnHip=false -> must play 2H sheathe and dispel cleanly
+				ToggleGrip();
+				SleepMs(500);
+				const auto markBoundSheathe = EventMark();
+				DrawWeapon(false);
+				WaitForEvent("WeaponSheathe", 2500, markBoundSheathe);
+				SleepMs(600);
+				auto bEvs = GetEventsSnapshot();
+				std::int32_t bSheatheRt = -1;
+				for (std::size_t i = markBoundSheathe; i < bEvs.size(); ++i) {
+					if (bEvs[i].tag == "BeginWeaponSheathe") {
+						bSheatheRt = bEvs[i].rt;
+						break;
+					}
+				}
+				t.Check(bSheatheRt == 5 || bSheatheRt == 6,
+					"bound 2H back-sheathe (sheathOnHip=false) expected 2H sheathe (rt=5/6), got rt=" + std::to_string(bSheatheRt));
+				auto stBoundSh = CaptureState();
+				t.Check(stBoundSh.boundEffectCount == 0, "bound 2H must dispel on back-sheathe in 1H mode");
 			} });
 
 			suite.push_back({ "13_remembered_grip_weapon_swap", [](TestContext& t) {
@@ -1118,11 +1217,9 @@ namespace GripSwitchTests
 				SleepMs(500);
 
 				// Swap to bow then back to warhammer while in combat stance
-				EquipItem(kHuntingBow, kBothHandsSlot);
-				SleepMs(600);
+				EquipItemAndWait(kHuntingBow, kBothHandsSlot);
 				const auto mark = EventMark();
-				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(1400);
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
 
 				auto st = CaptureState();
 				t.Check(st.graph3P.mode == 1, "remembered 1H grip should restore after swapping back from bow");
@@ -1145,10 +1242,58 @@ namespace GripSwitchTests
 				t.CheckCanSwing("native 1H dual-wield right swing", false);
 			} });
 
+			suite.push_back({ "15_movement_walk_run_erratic", [](TestContext& t) {
+				SetSettings(true, true, false);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+
+				// 2H walking, running, erratic swings
+				t.CheckCanSwing("2H walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("2H running swing", MoveMode::kRunning);
+				t.CheckCanSwing("2H erratic strafe/back-forth swing", MoveMode::kErratic);
+
+				// Toggle 2H -> 1H while walking
+				SetMoveVec(0.0f, 1.0f, false);
+				SleepMs(150);
+				ToggleGrip();
+				SleepMs(450);
+				auto stWalk1H = CaptureState();
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(stWalk1H.graph3P.mode == 1, "toggle 2H->1H while walking should enter 1H");
+				t.CheckNoH2H(stWalk1H, "1H while walking");
+				t.CheckCanSwing("1H walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("1H running swing", MoveMode::kRunning);
+				t.CheckCanSwing("1H erratic strafe/back-forth swing", MoveMode::kErratic);
+
+				// Walking & running back-sheathe / unsheathe
+				t.CheckSheatheAndUnsheathe("1H back walking draw", true, false, MoveMode::kWalking);
+				t.CheckSheatheAndUnsheathe("1H back running draw", true, false, MoveMode::kRunning);
+
+				// Auto-grip left-hand equip while running + erratic swing
+				ToggleGrip();
+				SleepMs(450);
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(120);
+				EquipItemAndWait(kTorch, kLeftHandSlot);
+				auto stRunTorch = CaptureState();
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(stRunTorch.graph3P.mode == 1, "auto-grip torch while running should enter 1H");
+				t.CheckNoH2H(stRunTorch, "auto-grip torch while running");
+				t.CheckCanSwing("auto-grip torch walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("auto-grip torch erratic swing", MoveMode::kErratic);
+
+				UnequipItem(kTorch, kLeftHandSlot);
+				SleepMs(600);
+				auto stRev = CaptureState();
+				t.Check(stRev.graph3P.mode == 0, "auto-revert from torch should return to 2H");
+				t.CheckCanSwing("reverted 2H erratic swing", MoveMode::kErratic);
+			} });
+
 			return suite;
 		}
 
-		void WriteResultsJson(const std::vector<TestResult>& a_results)
+		void WriteResultsJson(const std::vector<TestResult>& a_results, bool a_complete)
 		{
 			std::ofstream out(g_cfg.resultsPath, std::ios::trunc);
 			if (!out.is_open()) {
@@ -1161,6 +1306,7 @@ namespace GripSwitchTests
 				if (r.passed) ++passed; else ++failed;
 			}
 			out << "{\n";
+			out << "  \"complete\": " << (a_complete ? "true" : "false") << ",\n";
 			out << "  \"save\": \"" << JsonEscape(g_cfg.saveName) << "\",\n";
 			out << "  \"passed\": " << passed << ",\n";
 			out << "  \"failed\": " << failed << ",\n";
@@ -1250,10 +1396,11 @@ namespace GripSwitchTests
 				ctx.result.durationMs = NowMs() - t0;
 				SKSE::log::info("[TEST {}] {} ({} ms)", ctx.result.passed ? "PASS" : "FAIL", tc.name, ctx.result.durationMs);
 				results.push_back(std::move(ctx.result));
+				WriteResultsJson(results, false);
 			}
 
 			ResetPlayerClean();
-			WriteResultsJson(results);
+			WriteResultsJson(results, true);
 
 			if (g_cfg.exitAfter) {
 				SleepMs(300);

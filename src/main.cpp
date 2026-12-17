@@ -1,5 +1,6 @@
 #include "PCH.h"
 #include "diagnostics.h"
+#include "test_ipc.h"
 
 #include <algorithm>
 #include <functional>
@@ -55,6 +56,7 @@ namespace GripSwitch
 			showNotification = ini.GetBoolValue("General", "bShowNotification", true);
 			rememberGrip = ini.GetBoolValue("General", "bRememberWeaponGrip", true);
 			autoGripSwitch = ini.GetBoolValue("General", "bAutoGripSwitch", false);
+			sheathOnHip = ini.GetBoolValue("General", "bSheathOnHip", true);
 			debugLogging = ini.GetBoolValue("General", "bDebugLogging", false);
 			Diag::SetEnabled(debugLogging);
 		}
@@ -69,6 +71,7 @@ namespace GripSwitch
 			ini.SetBoolValue("General", "bShowNotification", showNotification);
 			ini.SetBoolValue("General", "bRememberWeaponGrip", rememberGrip);
 			ini.SetBoolValue("General", "bAutoGripSwitch", autoGripSwitch);
+			ini.SetBoolValue("General", "bSheathOnHip", sheathOnHip);
 			ini.SetBoolValue("General", "bDebugLogging", debugLogging);
 			ini.SaveFile(kIniPath);
 		}
@@ -78,6 +81,7 @@ namespace GripSwitch
 		bool          showNotification{ true };
 		bool          rememberGrip{ true };
 		bool          autoGripSwitch{ false };
+		bool          sheathOnHip{ true };
 		bool          debugLogging{ false };
 	};
 
@@ -460,7 +464,7 @@ namespace GripSwitch
 
 		void TryMoveSheathedToHip(RE::FormID a_weapId, std::uint64_t a_seq, int a_retriesLeft)
 		{
-			if (g_sheathSeq.load() != a_seq) return;
+			if (g_sheathSeq.load() != a_seq || !Settings::Get().sheathOnHip) return;
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_weapId);
 			if (!player || !weap || weap->IsBound() || player->GetEquippedObject(false) != weap) return;
@@ -484,6 +488,7 @@ namespace GripSwitch
 		void ScheduleSheathToHip(RE::FormID a_weapId, int a_delayMs)
 		{
 			const auto seq = ++g_sheathSeq;
+			if (!Settings::Get().sheathOnHip) return;
 			if (a_delayMs <= 0) {
 				SKSE::GetTaskInterface()->AddTask([a_weapId, seq] {
 					TryMoveSheathedToHip(a_weapId, seq, 30);
@@ -1095,7 +1100,6 @@ namespace GripSwitch
 							directOneHandType = static_cast<std::int32_t>(OneHandAnimType(weap));
 							directAutoSwitched = isAutoLeft;
 							a_slot = g_slots.right;
-							g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 1500, std::memory_order_release);
 							++g_autoRevertSeq;
 							g_armed = weap->GetFormID();
 							g_tracked = weap->GetFormID();
@@ -1188,14 +1192,16 @@ namespace GripSwitch
 			if (ws == RE::WEAPON_STATE::kSheathed) {
 				g_armed = a_weapId;
 				EnterOneHandedGrip(player, true, false);
-				MoveSheathedWeaponNode(player, weap, true);
+				if (Settings::Get().sheathOnHip) {
+					MoveSheathedWeaponNode(player, weap, true);
+				}
 				Diag::Trace("applied remembered 1H grip while sheathed for {:08X} '{}' ({})",
 					a_weapId, weap->GetName(), a_source);
 			} else {
 				if (ws == RE::WEAPON_STATE::kDrawn) {
 					AttachHipWeaponToHand(player, weap);
 				}
-				if (!IsWeaponAttachedToHand(player, weap)) {
+				if (ws != RE::WEAPON_STATE::kDrawn || !IsWeaponAttachedToHand(player, weap)) {
 					if (a_retriesLeft > 0) {
 						AddDelayedTask(30, [a_weapId, a_seq, next = a_retriesLeft - 1, a_source] {
 							TryApplyRememberedGrip(a_weapId, a_seq, next, a_source);
@@ -1260,7 +1266,9 @@ namespace GripSwitch
 				return;
 			}
 			g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
-			ReassertOneHandGraph(player, weap, true);
+			std::int32_t curMode = 0;
+			player->GetGraphVariableInt("iGripSwitchMode", curMode);
+			ReassertOneHandGraph(player, weap, curMode != 1);
 		}
 
 		class DrawAnimSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
@@ -1292,6 +1300,7 @@ namespace GripSwitch
 				}
 				const auto id = weap->GetFormID();
 				if (isSheathe) {
+					g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
 					if (weap->IsBound()) {
 						if (g_tracked == id || g_armed.load() == id) {
 							g_boundSheatheDispelUntilMs.store(::GetTickCount64() + 2000, std::memory_order_release);
@@ -1301,7 +1310,25 @@ namespace GripSwitch
 							}
 						}
 					} else if (g_tracked == id || (Settings::Get().rememberGrip && g_remembered1H.contains(id))) {
-						ScheduleSheathToHip(id, 0);
+						if (Settings::Get().sheathOnHip) {
+							ScheduleSheathToHip(id, 0);
+						} else if (g_tracked == id) {
+							// 2H back-sheathe finished; restore 1H graph vars while sheathed so the next draw
+							// runs in 1H mode (preserving shield, magic, torch, and moving-draw animations).
+							SKSE::GetTaskInterface()->AddTask([id] {
+								auto* p = RE::PlayerCharacter::GetSingleton();
+								auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
+								if (!p || !w || g_tracked != id || p->GetEquippedObject(false) != w) {
+									return;
+								}
+								const auto ws = p->AsActorState()->GetWeaponState();
+								if (ws == RE::WEAPON_STATE::kSheathed || ws == RE::WEAPON_STATE::kSheathing) {
+									const auto oneHandInt = static_cast<std::int32_t>(OneHandAnimType(w));
+									p->SetGraphVariableInt("iGripSwitchMode", 1);
+									p->SetGraphVariableInt("iRightHandType", oneHandInt);
+								}
+							});
+						}
 					}
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -1568,6 +1595,51 @@ namespace GripSwitch
 				SKSE::log::info("hooked AttackBlockHandler::ProcessButton (slot 0x{:X}, player-only 1H block)", idx);
 			}
 		}
+		using PlayerNotifyAnimGraphFn = bool (*)(RE::IAnimationGraphManagerHolder*, const RE::BSFixedString&);
+		PlayerNotifyAnimGraphFn g_playerNotifyAnimGraph{};
+
+		bool OnPlayerNotifyAnimationGraph(RE::IAnimationGraphManagerHolder* a_this, const RE::BSFixedString& a_eventName)
+		{
+			if (!Settings::Get().sheathOnHip && g_tracked &&
+				(a_eventName == "Unequip" || a_eventName == "Unequip_NoSound")) {
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
+				if (player && weap && player->GetEquippedObject(false) == weap &&
+					player->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn) {
+					const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
+					const auto weapId = weap->GetFormID();
+					g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 1500, std::memory_order_release);
+					player->SetGraphVariableInt("iGripSwitchMode", 0);
+					player->SetGraphVariableInt("iRightHandType", twoHand);
+					player->SetGraphVariableInt("iRightHandEquipped", twoHand);
+					Diag::Trace("back-sheathe: set 2H graph vars ({}) before '{}'", twoHand, a_eventName.c_str());
+					const bool ok = g_playerNotifyAnimGraph(a_this, a_eventName);
+					AddDelayedTask(100, [weapId] {
+						if (g_tracked != weapId) return;
+						auto* p = RE::PlayerCharacter::GetSingleton();
+						auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weapId);
+						if (p && w && p->GetEquippedObject(false) == w &&
+							p->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn) {
+							g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
+							ReassertOneHandGraph(p, w, false);
+						}
+					});
+					return ok;
+				}
+			}
+			return g_playerNotifyAnimGraph(a_this, a_eventName);
+		}
+
+		void InstallPlayerNotifyAnimGraphHook()
+		{
+			REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_PlayerCharacter[3] };
+			g_playerNotifyAnimGraph = reinterpret_cast<PlayerNotifyAnimGraphFn>(
+				vtbl.write_vfunc(0x01, reinterpret_cast<std::uintptr_t>(OnPlayerNotifyAnimationGraph)));
+			if (g_playerNotifyAnimGraph) {
+				SKSE::log::info("hooked PlayerCharacter::NotifyAnimationGraph (vtable[3] slot 0x01, 2H back-sheathe)");
+			}
+		}
+
 
 
 		using SetGraphIntFn = bool (*)(RE::BShkbAnimationGraph*, const RE::BSFixedString&, std::int32_t);
@@ -1579,8 +1651,7 @@ namespace GripSwitch
 			if (oneHand != 0 && a_this && (a_name == "iRightHandType" || a_name == "iRightHandEquipped")) {
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				if (player && a_this->holder == player && (a_val == 5 || a_val == 6)) {
-					if (::GetTickCount64() >= g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) &&
-						player->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn) {
+					if (::GetTickCount64() >= g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire)) {
 						a_val = oneHand;
 					}
 				}
@@ -1635,6 +1706,7 @@ namespace GripSwitch
 				boundVtbl.write_vfunc(0x1, reinterpret_cast<std::uintptr_t>(OnBoundInventoryEvent)));
 			InstallPlayerAVHook();
 			InstallAttackBlockHook();
+			InstallPlayerNotifyAnimGraphHook();
 			return g_boundProcessEvent != nullptr;
 		}
 
@@ -1648,7 +1720,12 @@ namespace GripSwitch
 			void* a_subMod)
 		{
 			const auto oneHandType = g_oarOneHandType.load(std::memory_order_acquire);
-			if (oneHandType != 0 && a_self && a_refr && a_refr == RE::PlayerCharacter::GetSingleton()) {
+			auto* player = oneHandType != 0 ? RE::PlayerCharacter::GetSingleton() : nullptr;
+			const auto ws = player ? player->AsActorState()->GetWeaponState() : RE::WEAPON_STATE::kSheathed;
+			const bool allow2HSheathe = player && !Settings::Get().sheathOnHip &&
+				(::GetTickCount64() < g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) ||
+				 ws == RE::WEAPON_STATE::kWantToSheathe || ws == RE::WEAPON_STATE::kSheathing);
+			if (oneHandType != 0 && !allow2HSheathe && a_self && a_refr && a_refr == player) {
 				auto* vtbl = *reinterpret_cast<const std::uintptr_t* const*>(a_self);
 				using GetNumFn = std::uint32_t (*)(const void*);
 				using GetCompFn = void* (*)(const void*, std::uint32_t);
@@ -1995,6 +2072,28 @@ namespace GripSwitch
 				}
 				settings.Save();
 			}
+			if (ImGuiMCP::Checkbox("Sheathe 1H grip on hip", &settings.sheathOnHip)) {
+				++g_sheathSeq;
+				settings.Save();
+				const bool toHip = settings.sheathOnHip;
+				SKSE::GetTaskInterface()->AddTask([toHip] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* rightObj = player ? player->GetEquippedObject(false) : nullptr;
+					auto* weap = rightObj ? rightObj->As<RE::TESObjectWEAP>() : nullptr;
+					if (!player || !weap || weap->IsBound()) {
+						return;
+					}
+					const auto id = weap->GetFormID();
+					const bool inOneHand = (g_tracked == id) ||
+					                       (Settings::Get().rememberGrip && g_remembered1H.contains(id));
+					if (!inOneHand) {
+						return;
+					}
+					if (player->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kSheathed) {
+						MoveSheathedWeaponNode(player, weap, toHip);
+					}
+				});
+			}
 			if (ImGuiMCP::Checkbox("Debug logging (F4 dumps state)", &settings.debugLogging)) {
 				Diag::SetEnabled(settings.debugLogging);
 				settings.Save();
@@ -2095,6 +2194,43 @@ namespace GripSwitch
 			break;
 		}
 	}
+
+	static void TestMessageHandler(SKSE::MessagingInterface::Message* a_message)
+	{
+		if (!a_message) {
+			return;
+		}
+		switch (a_message->type) {
+		case GripSwitchIPC::kToggleGrip:
+			Toggle();
+			break;
+		case GripSwitchIPC::kSetSettings:
+			if (a_message->data && a_message->dataLen == sizeof(GripSwitchIPC::TestSettings)) {
+				const auto* s = static_cast<const GripSwitchIPC::TestSettings*>(a_message->data);
+				auto& cfg = Settings::Get();
+				cfg.rememberGrip = s->rememberGrip;
+				cfg.autoGripSwitch = s->autoGripSwitch;
+				cfg.sheathOnHip = s->sheathOnHip;
+			}
+			break;
+		case GripSwitchIPC::kQueryState:
+			if (a_message->data && a_message->dataLen == sizeof(GripSwitchIPC::TestState)) {
+				auto* st = static_cast<GripSwitchIPC::TestState*>(a_message->data);
+				st->armed = g_armed.load(std::memory_order_acquire);
+				st->tracked = g_tracked;
+				st->oarOneHandType = g_oarOneHandType.load(std::memory_order_acquire);
+				st->autoSwitched = g_autoSwitched;
+				st->swingSpeedScale = g_swingSpeedScale.load(std::memory_order_acquire);
+				st->rememberedCount = static_cast<std::uint32_t>(g_remembered1H.size());
+			}
+			break;
+		case GripSwitchIPC::kClearRemembered:
+			g_remembered1H.clear();
+			break;
+		default:
+			break;
+		}
+	}
 }
 
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
@@ -2104,6 +2240,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
 	if (auto* messaging = SKSE::GetMessagingInterface()) {
 		messaging->RegisterListener(GripSwitch::MessageHandler);
+		messaging->RegisterListener(GripSwitchIPC::kTestPluginName, GripSwitch::TestMessageHandler);
 	}
 	if (auto* ser = SKSE::GetSerializationInterface()) {
 		ser->SetUniqueID(GripSwitch::kSerId);

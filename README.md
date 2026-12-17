@@ -41,6 +41,7 @@ iToggleDevice = 0
 bShowNotification = true
 bRememberWeaponGrip = true
 bAutoGripSwitch = false
+bSheathOnHip = true
 bDebugLogging = false
 ```
 
