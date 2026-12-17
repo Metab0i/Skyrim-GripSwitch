@@ -9,6 +9,7 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 ## Features
 
 - **Seamless 2H ↔ 1H toggle** (default key: `G`, rebindable) with no equip/sheathe animation.
+- **Optional auto-grip switch**: automatically switches a wielded 2H weapon to 1H when equipping a left-hand spell, shield, torch, or 1H weapon (and vice versa), and reverts back to 2H when the left hand is unequipped (configurable in SKSE Menu Framework or `GripSwitch.ini`).
 - **Full left-hand support** in 1H mode: equip and cast spells, dual-wield off-hand weapons, summon 1H bound weapons, or use shields/torches while keeping the 2H weapon in the right hand.
 - **Zero NPC impact**: never persistently modifies `TESObjectWEAP` forms, so NPCs sharing the same weapon are unaffected.
 - **Preserved 2H swing speed & 1H blocking**: keeps the weapon's original 2H swing speed in 1H grip, supports blocking/bashing with an empty left hand, and repositions the sheathed weapon to the hip in 1H mode (back in 2H).
@@ -39,6 +40,7 @@ iToggleKey = 34
 iToggleDevice = 0
 bShowNotification = true
 bRememberWeaponGrip = true
+bAutoGripSwitch = false
 bDebugLogging = false
 ```
 
@@ -51,7 +53,7 @@ When toggling a two-handed weapon to one-handed grip, GripSwitch updates player 
    - `OpenAnimationReplacer` (`IsEquippedTypeCondition::EvaluateImpl`): reports 1H weapon type for the player so modded OAR 1H animations apply without affecting NPCs.
    - `PlayerCharacter::ActorValueOwner::GetActorValue` (`kWeaponSpeedMult`): scales swing speed so 2H weapons keep their original 2H swing speed in 1H grip.
    - `AttackBlockHandler::ProcessButton`: temporarily scopes 1H weapon metadata only for the synchronous input call so blocking and bashing work with an empty left hand.
-3. **Equip/bound hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject`, `UnequipObject`, and `EquipSpell` handle weapon swaps, 2H bound summons, and off-hand equips (suppressing Skyrim's InventoryMenu right-hand auto-restore and scoping 1H metadata during left-hand equips); a vtable hook on `BoundItemEffect::ProcessEvent` prevents off-hand equips from dispelling a bound 2H weapon while preserving sheathe dispel; SKSE cosave callbacks (`GRPS`) persist remembered per-weapon 1H grip state across saves.
+3. **Equip/bound hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject`, `UnequipObject`, and `DoEquipSpell` handle weapon swaps, 2H bound summons, off-hand equips, and optional auto-grip switching (suppressing Skyrim's InventoryMenu right-hand auto-restore and scoping 1H metadata during left-hand equips); a vtable hook on `BoundItemEffect::ProcessEvent` prevents off-hand equips from dispelling a bound 2H weapon while preserving sheathe dispel; SKSE cosave callbacks (`GRPS`) persist remembered per-weapon 1H grip state across saves.
 
 ## Building from Source
 
