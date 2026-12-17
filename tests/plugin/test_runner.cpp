@@ -827,13 +827,12 @@ namespace GripSwitchTests
 					}
 				}
 				if (a_expect1H && a_sheathOnHip) {
-					Check(sheatheRt == 1 || sheatheRt == 2 || sheatheRt == 4,
-						a_when + ": expected 1H hip-sheathe animation (rt=1/2/4), got rt=" + std::to_string(sheatheRt));
+					Check(sheatheRt == 1 || sheatheRt == 2 || sheatheRt == 3 || sheatheRt == 4,
+						a_when + ": expected 1H hip-sheathe animation (rt=1/2/3/4), got rt=" + std::to_string(sheatheRt));
 				} else {
 					Check(sheatheRt == 5 || sheatheRt == 6,
 						a_when + ": expected 2H back-sheathe animation (rt=5/6), got rt=" + std::to_string(sheatheRt));
 				}
-
 
 				auto stSheathed = CaptureState();
 				if (a_expect1H && a_sheathOnHip) {
@@ -855,6 +854,15 @@ namespace GripSwitchTests
 					SleepMs(150);
 				}
 				DrawWeapon(true);
+				const bool beganDraw = WaitForEvent("BeginWeaponDraw", 1800, markDraw);
+				std::vector<std::string> midDrawClips;
+				std::vector<std::string> midDrawClips1P;
+				if (beganDraw) {
+					SleepMs(80);
+					auto stMid = CaptureState();
+					midDrawClips = std::move(stMid.graph3P.clips);
+					midDrawClips1P = std::move(stMid.graph1P.clips);
+				}
 				const bool drew = WaitForEvent("weaponDraw", 2500, markDraw);
 				if (drew) {
 					const auto postDraw = EventMark();
@@ -884,14 +892,27 @@ namespace GripSwitchTests
 					}
 				}
 				Check(drawStarts == 1, a_when + ": expected 1 BeginWeaponDraw, got " + std::to_string(drawStarts));
+				auto joinClips = [](const std::vector<std::string>& v) {
+					std::string out;
+					for (std::size_t i = 0; i < v.size(); ++i) {
+						if (i) out += ", ";
+						out += v[i];
+					}
+					return out;
+				};
 				if (a_expect1H && a_sheathOnHip) {
-					Check(drawRt == 1 || drawRt == 2 || drawRt == 4,
-						a_when + ": expected 1H hip-draw animation (rt=1/2/4), got rt=" + std::to_string(drawRt));
+					Check(drawRt == 1 || drawRt == 2 || drawRt == 3 || drawRt == 4,
+						a_when + ": expected 1H hip-draw animation (rt=1/2/3/4), got rt=" + std::to_string(drawRt));
+					const bool played2HClip = ClipsContainAny(midDrawClips, { "2hm_equip", "2hw_equip", "2hc_equip" });
+					Check(!played2HClip, a_when + ": unexpected 2H equip clip during 1H hip-draw: [" + joinClips(midDrawClips) + "]");
 				} else {
 					Check(drawRt == 5 || drawRt == 6,
 						a_when + ": expected 2H back-draw animation (rt=5/6), got rt=" + std::to_string(drawRt));
+					const bool played2HClip = ClipsContainAny(midDrawClips, { "2hm_equip", "2hw_equip", "2hc_equip" });
+					const bool played1HClip = ClipsContainAny(midDrawClips, { "1hm_equip" });
+					Check(played2HClip && !played1HClip,
+						a_when + ": expected 2H back-draw clip (2hm/2hw/2hc_equip) without 1hm_equip, got 3P=[" + joinClips(midDrawClips) + "] 1P=[" + joinClips(midDrawClips1P) + "]");
 				}
-
 				if (a_expect1H) {
 					Check(stDrawn.graph3P.mode == 1, a_when + ": expected 3P iGripSwitchMode==1 after draw");
 					const bool has2HRunOrIdle = ClipsContainAny(stDrawn.graph3P.clips, { "2hm_idle", "2hw_idle", "2hm_run", "2hw_run", "2hm_walk", "2hw_walk" });
@@ -904,6 +925,67 @@ namespace GripSwitchTests
 			void CheckSheatheAndUnsheathe(const std::string& a_when, bool a_expect1H, bool a_sheathOnHip, bool a_runOnDraw)
 			{
 				CheckSheatheAndUnsheathe(a_when, a_expect1H, a_sheathOnHip, a_runOnDraw ? MoveMode::kRunning : MoveMode::kStanding);
+			}
+
+			void CheckBoundSheatheDispel(
+				const std::string& a_when,
+				bool a_expect1H,
+				bool a_sheathOnHip,
+				RE::FormID a_expectedLeftForm = 0,
+				MoveMode a_move = MoveMode::kStanding)
+			{
+				const auto mark = EventMark();
+				if (a_move == MoveMode::kWalking) {
+					SetMoveVec(0.0f, 1.0f, false);
+					SleepMs(120);
+				} else if (a_move == MoveMode::kRunning) {
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(120);
+				}
+				DrawWeapon(false);
+				const bool sheathed = WaitForEvent("WeaponSheathe", 2500, mark);
+				SleepMs(750);
+				if (a_move != MoveMode::kStanding) {
+					SetMoveVec(0.0f, 0.0f, true);
+					SleepMs(150);
+				}
+
+				auto evs = GetEventsSnapshot();
+				std::int32_t sheatheRt = -1;
+				for (std::size_t i = mark; i < evs.size(); ++i) {
+					if (evs[i].tag == "BeginWeaponSheathe") {
+						sheatheRt = evs[i].rt;
+						break;
+					}
+				}
+				Check(sheathed, a_when + ": WeaponSheathe did not fire");
+				if (a_expect1H && a_sheathOnHip) {
+					Check(sheatheRt == 1 || sheatheRt == 2 || sheatheRt == 3 || sheatheRt == 4,
+						a_when + ": expected 1H hip-sheathe (rt=1/2/3/4), got rt=" + std::to_string(sheatheRt));
+				} else {
+					Check(sheatheRt == 5 || sheatheRt == 6,
+						a_when + ": expected 2H back-sheathe (rt=5/6), got rt=" + std::to_string(sheatheRt));
+				}
+
+				auto st = CaptureState();
+				Check(st.boundEffectCount == 0,
+					a_when + ": bound 2H effect did not dispel on sheathe (boundEffectCount=" + std::to_string(st.boundEffectCount) + ")");
+				Check(st.rightForm == 0,
+					a_when + ": bound 2H weapon still equipped in right hand after sheathe (" + st.rightName + ")");
+				Check(st.bones3P.weaponHand == 0 && st.bones3P.weaponBack == 0 &&
+				      st.bones3P.weaponMace == 0 && st.bones3P.weaponAxe == 0 && st.bones3P.weaponSword == 0,
+					a_when + ": bound 2H geometry still attached to 3P weapon bones after dispel");
+				Check(st.graph3P.mode == 0, a_when + ": iGripSwitchMode should be 0 after bound dispel");
+				Check(st.modState.tracked == 0 && st.modState.armed == 0,
+					a_when + ": modState tracked/armed not cleared after bound dispel");
+				if (a_expectedLeftForm != 0) {
+					Check(st.leftForm == a_expectedLeftForm,
+						a_when + ": expected left-hand item to remain equipped after bound dispel");
+					if (a_expectedLeftForm == kIronShield) {
+						Check(st.bones3P.shield > 0, a_when + ": shield missing from SHIELD bone after bound dispel");
+						Check(st.graph3P.lt == 10, a_when + ": iLeftHandType should remain 10 (shield) after bound dispel");
+					}
+				}
 			}
 		};
 
@@ -1078,8 +1160,9 @@ namespace GripSwitchTests
 				t.CheckCanBlock("auto-grip shield block");
 				t.CheckCanSwing("auto-grip shield erratic move", true);
 
-				// Sheathe & unsheathe with shield on back (3P and 1P)
-				t.CheckSheatheAndUnsheathe("auto-grip shield back running", true, false, true);
+				// Sheathe & unsheathe with shield on back (standing & running, 3P and 1P)
+				t.CheckSheatheAndUnsheathe("auto-grip shield back standing", true, false, MoveMode::kStanding);
+				t.CheckSheatheAndUnsheathe("auto-grip shield back running", true, false, MoveMode::kRunning);
 				auto stAfter = CaptureState();
 				t.Check(stAfter.graph3P.lt == 10, "3P iLeftHandType should remain 10 after draw");
 				t.CheckCanBlock("auto-grip shield block after draw");
@@ -1303,6 +1386,551 @@ namespace GripSwitchTests
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "auto-revert from torch should return to 2H");
 				t.CheckCanSwing("reverted 2H erratic swing", MoveMode::kErratic);
+			} });
+
+			suite.push_back({ "16_manual_shield_back_and_hip", [](TestContext& t) {
+				SetSettings(true, false, false);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+
+				ToggleGrip();
+				SleepMs(450);
+				EquipItemAndWait(kIronShield, kLeftHandSlot);
+				auto st = CaptureState();
+				t.Check(st.graph3P.mode == 1, "manual 1H + shield should stay in 1H");
+				t.Check(st.graph3P.lt == 10, "3P iLeftHandType should be 10 (shield)");
+				t.Check(st.bones3P.shield > 0, "shield should be on 3P SHIELD bone");
+				t.CheckNoH2H(st, "manual 1H + shield");
+				t.CheckCanBlock("manual 1H + shield block");
+				t.CheckCanSwing("manual 1H + shield erratic swing", MoveMode::kErratic);
+
+				// Back sheathe & draw (sheathOnHip=false) standing, walking, running
+				t.CheckSheatheAndUnsheathe("manual 1H + shield back standing", true, false, MoveMode::kStanding);
+				t.CheckSheatheAndUnsheathe("manual 1H + shield back walking", true, false, MoveMode::kWalking);
+				t.CheckSheatheAndUnsheathe("manual 1H + shield back running", true, false, MoveMode::kRunning);
+				auto stAfterBack = CaptureState();
+				t.Check(stAfterBack.graph3P.lt == 10, "3P iLeftHandType should remain 10 after back draw");
+				t.CheckCanBlock("manual 1H + shield block after back draw");
+				t.CheckCanSwing("manual 1H + shield swing after back draw", MoveMode::kStanding);
+
+				// 1P check
+				SetCamera(true);
+				SleepMs(300);
+				auto st1P = CaptureState();
+				t.Check(st1P.graph1P.lt == 10, "1P iLeftHandType should be 10 (shield)");
+				t.CheckNoH2H(st1P, "1P manual 1H + shield");
+				t.CheckSheatheAndUnsheathe("manual 1H + shield back 1P standing", true, false, MoveMode::kStanding);
+				t.CheckSheatheAndUnsheathe("manual 1H + shield back 1P running", true, false, MoveMode::kRunning);
+				SetCamera(false);
+
+				// Walking & running swings with shield
+				t.CheckCanSwing("manual 1H + shield walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("manual 1H + shield running swing", MoveMode::kRunning);
+
+				// Greatsword + shield back-sheathe/unsheathe (rt=5)
+				SetSettings(true, true, false);
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				t.CheckSheatheAndUnsheathe("greatsword + shield back standing", true, false, MoveMode::kStanding);
+				t.CheckSheatheAndUnsheathe("greatsword + shield back running", true, false, MoveMode::kRunning);
+				SetSettings(true, false, false);
+				ClearRemembered();
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				if (CaptureState().graph3P.mode == 0) {
+					ToggleGrip();
+					SleepMs(400);
+				}
+				EquipItemAndWait(kIronShield, kLeftHandSlot);
+				// Hip sheathe & draw (sheathOnHip=true)
+				SetSettings(true, false, true);
+				SleepMs(150);
+				t.CheckSheatheAndUnsheathe("manual 1H + shield hip standing", true, true, MoveMode::kStanding);
+				t.CheckSheatheAndUnsheathe("manual 1H + shield hip running", true, true, MoveMode::kRunning);
+				t.CheckCanBlock("manual 1H + shield block after hip draw");
+
+				// Manual toggle back to 2H -> shield must be unequipped
+				ToggleGrip();
+				SleepMs(500);
+				auto stRev = CaptureState();
+				t.Check(stRev.graph3P.mode == 0, "manual revert from shield should return to 2H");
+				t.Check(stRev.leftForm != kIronShield, "shield should be unequipped on revert to 2H");
+				t.CheckCanSwing("reverted 2H after manual shield", MoveMode::kErratic);
+				t.CheckCanBlock("reverted 2H block after manual shield");
+
+				// Sheathed equip-order test with shield (autoGrip=true, sheathOnHip=false):
+				// equip shield while sheathed -> equip 2H warhammer while sheathed -> unsheathe
+				ResetPlayerClean();
+				DrawAndWait(false);
+				SetSettings(false, true, false);
+				EquipItem(kIronShield, kLeftHandSlot);
+				SleepMs(250);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(300);
+				{
+					const auto markD = EventMark();
+					DrawWeapon(true);
+					const bool beganD = WaitForEvent("BeginWeaponDraw", 1800, markD);
+					std::vector<std::string> clipsD;
+					if (beganD) {
+						SleepMs(80);
+						clipsD = CaptureState().graph3P.clips;
+					}
+					if (WaitForEvent("weaponDraw", 2500, markD)) {
+						const auto postD = EventMark();
+						WaitForEvent("attackStop", 2000, postD);
+					}
+					SleepMs(200);
+					auto stD = CaptureState();
+					t.Check(stD.graph3P.mode == 1, "sheathed shield+warhammer draw should end in 1H mode");
+					t.Check(stD.graph3P.lt == 10, "sheathed shield+warhammer draw should keep lt=10");
+					const bool played2H = ClipsContainAny(clipsD, { "2hm_equip", "2hw_equip", "2hc_equip" });
+					const bool played1H = ClipsContainAny(clipsD, { "1hm_equip" });
+					t.Check(played2H && !played1H, "sheathed shield+warhammer back-draw should play 2H equip clip");
+					t.CheckCanSwing("sheathed shield+warhammer swing", MoveMode::kErratic);
+					t.CheckCanBlock("sheathed shield+warhammer block");
+				}
+
+				// Drawn shield -> equip 2H warhammer directly (autoGrip=true, sheathOnHip=false): must play 2H back-draw
+				ResetPlayerClean();
+				SetSettings(false, true, false);
+				EquipItem(kIronShield, kLeftHandSlot);
+				SleepMs(200);
+				DrawAndWait(true);
+				{
+					const auto markS = EventMark();
+					EquipItem(kIronWarhammer, kBothHandsSlot);
+					const bool beganS = WaitForEvent("BeginWeaponDraw", 1800, markS);
+					std::vector<std::string> clipsS;
+					if (beganS) {
+						SleepMs(80);
+						clipsS = CaptureState().graph3P.clips;
+					}
+					if (WaitForEvent("weaponDraw", 2500, markS)) {
+						const auto postS = EventMark();
+						WaitForEvent("attackStop", 2000, postS);
+					}
+					SleepMs(200);
+					auto stS = CaptureState();
+					t.Check(stS.graph3P.mode == 1, "drawn shield -> equip 2H warhammer should end in 1H mode");
+					const bool played2H = ClipsContainAny(clipsS, { "2hm_equip", "2hw_equip", "2hc_equip" });
+					const bool played1H = ClipsContainAny(clipsS, { "1hm_equip" });
+					t.Check(played2H && !played1H, "drawn shield -> equip 2H warhammer should play 2H back-draw clip");
+					t.CheckCanSwing("drawn shield -> equip 2H warhammer swing", MoveMode::kErratic);
+					t.CheckCanBlock("drawn shield -> equip 2H warhammer block");
+				}
+			} });
+
+			suite.push_back({ "17_manual_offhand_weapon_back_and_hip", [](TestContext& t) {
+				SetSettings(true, false, false);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+
+				ToggleGrip();
+				SleepMs(450);
+				EquipItemAndWait(kIronDagger, kLeftHandSlot);
+				auto st = CaptureState();
+				t.Check(st.graph3P.mode == 1, "manual 1H + dagger should stay in 1H");
+				t.Check(st.leftForm == kIronDagger, "dagger should be in left hand");
+				t.CheckNoH2H(st, "manual 1H + dagger");
+				t.CheckCanSwing("manual 1H + dagger erratic swing", MoveMode::kErratic);
+
+				// Back sheathe & draw (sheathOnHip=false) standing & running
+				t.CheckSheatheAndUnsheathe("manual 1H + dagger back standing", true, false, MoveMode::kStanding);
+				t.CheckSheatheAndUnsheathe("manual 1H + dagger back running", true, false, MoveMode::kRunning);
+				auto stAfterBack = CaptureState();
+				t.Check(stAfterBack.leftForm == kIronDagger, "dagger should stay equipped after back draw");
+				t.CheckCanSwing("manual 1H + dagger swing after back draw", MoveMode::kStanding);
+
+				// Hip sheathe & draw (sheathOnHip=true)
+				SetSettings(true, false, true);
+				SleepMs(150);
+				t.CheckSheatheAndUnsheathe("manual 1H + dagger hip standing", true, true, MoveMode::kStanding);
+				t.CheckCanSwing("manual 1H + dagger swing after hip draw", MoveMode::kStanding);
+
+				// Manual toggle back to 2H -> dagger must be unequipped
+				ToggleGrip();
+				SleepMs(500);
+				auto stRev = CaptureState();
+				t.Check(stRev.graph3P.mode == 0, "manual revert from dagger should return to 2H");
+				t.Check(stRev.leftForm != kIronDagger, "dagger should be unequipped on revert to 2H");
+				t.CheckCanSwing("reverted 2H after manual dagger", MoveMode::kErratic);
+				t.CheckCanBlock("reverted 2H block after manual dagger");
+			} });
+
+			suite.push_back({ "18_auto_grip_offhand_weapon_back", [](TestContext& t) {
+				SetSettings(false, true, false);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+
+				EquipItemAndWait(kIronDagger, kLeftHandSlot);
+				auto st = CaptureState();
+				t.Check(st.graph3P.mode == 1, "auto-grip dagger (back) should enter 1H");
+				t.Check(st.leftForm == kIronDagger, "dagger should be in left hand");
+				t.CheckCanSwing("auto-grip dagger erratic swing", MoveMode::kErratic);
+
+				t.CheckSheatheAndUnsheathe("auto-grip dagger back standing", true, false, MoveMode::kStanding);
+				t.CheckSheatheAndUnsheathe("auto-grip dagger back running", true, false, MoveMode::kRunning);
+				auto stAfter = CaptureState();
+				t.Check(stAfter.leftForm == kIronDagger, "dagger should stay equipped after back draw");
+				t.CheckCanSwing("auto-grip dagger swing after back draw", MoveMode::kStanding);
+
+				UnequipItem(kIronDagger, kLeftHandSlot);
+				SleepMs(600);
+				auto stRev = CaptureState();
+				t.Check(stRev.graph3P.mode == 0, "unequipping dagger should auto-revert to 2H");
+				t.CheckCanSwing("after auto-revert from dagger", MoveMode::kStanding);
+				t.CheckCanBlock("block after auto-revert from dagger");
+			} });
+
+			suite.push_back({ "19_bound_2h_control_and_clean_slate", [](TestContext& t) {
+				SetSettings(true, true, false);
+				// Equip shield first; summoning bound 2H must act as a clean-slate 2H weapon
+				EquipItem(kIronShield, kLeftHandSlot);
+				SleepMs(250);
+				const auto markCast = EventMark();
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				if (WaitForEvent("weaponDraw", 2500, markCast)) {
+					const auto postCast = EventMark();
+					WaitForEvent("attackStop", 2500, postCast);
+				}
+				SleepMs(200);
+				auto st0 = CaptureState();
+				t.Check(st0.boundEffectCount == 1, "expected 1 active bound effect after cast");
+				t.Check(st0.graph3P.mode == 0, "freshly summoned bound 2H must start in 2H mode");
+				t.Check(st0.leftForm != kIronShield, "freshly summoned bound 2H should dismiss left-hand shield");
+				t.Check(st0.bones3P.weaponHand > 0, "bound battleaxe should be in 3P hand");
+				t.CheckNoH2H(st0, "bound 2H clean slate 2H");
+				t.CheckCanSwing("bound 2H standing swing", MoveMode::kStanding);
+				t.CheckCanSwing("bound 2H walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("bound 2H running swing", MoveMode::kRunning);
+				t.CheckCanSwing("bound 2H erratic swing", MoveMode::kErratic);
+				t.CheckCanBlock("bound 2H block");
+
+				// Sheathe in 2H mode -> clean dispel
+				t.CheckBoundSheatheDispel("bound 2H control sheathe", false, false);
+
+				// Toggle to 1H, sheathe (dispel), then recast -> must NOT be remembered as 1H (clean slate)
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				ToggleGrip();
+				SleepMs(450);
+				t.CheckBoundSheatheDispel("bound 2H 1H sheathe before recast", true, false);
+
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				auto stClean = CaptureState();
+				t.Check(stClean.graph3P.mode == 0, "re-summoned bound 2H must start in 2H (not remembered as 1H)");
+				t.Check(stClean.boundEffectCount == 1, "re-summoned bound 2H should have 1 active effect");
+
+				// Recast while in 1H mode (right hand and left hand) -> clean-slate 2H, no effect stacking
+				ToggleGrip();
+				SleepMs(450);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				auto stRecastR = CaptureState();
+				t.Check(stRecastR.graph3P.mode == 0, "right-hand recast while 1H should reset to 2H");
+				t.Check(stRecastR.boundEffectCount == 1, "right-hand recast must not stack bound effects");
+				t.Check(stRecastR.bones3P.weaponHand > 0, "right-hand recast must keep 3P weapon model");
+
+				ToggleGrip();
+				SleepMs(450);
+				CastBoundSpell(kBoundBattleaxeSpell, true);
+				SleepMs(1900);
+				auto stRecastL = CaptureState();
+				t.Check(stRecastL.graph3P.mode == 0, "left-hand recast while 1H should reset to 2H");
+				t.Check(stRecastL.boundEffectCount == 1, "left-hand recast must not stack bound effects");
+				t.Check(stRecastL.bones3P.weaponHand > 0, "left-hand recast must keep 3P weapon model");
+				t.CheckBoundSheatheDispel("bound 2H after left recast sheathe", false, false);
+			} });
+
+			suite.push_back({ "20_bound_2h_manual_hip_and_back_movement", [](TestContext& t) {
+				// Part A: sheathOnHip=false, manual 1H, movement, 1P/3P, sheathe while running
+				SetSettings(true, false, false);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+
+				ToggleGrip();
+				SleepMs(450);
+				auto st1 = CaptureState();
+				t.Check(st1.graph3P.mode == 1, "bound 2H manual 1H (back) mode should be 1");
+				t.Check(st1.boundEffectCount == 1, "bound 2H should stay active on manual 1H");
+				t.CheckNoH2H(st1, "bound 2H manual 1H 3P");
+				t.CheckCanSwing("bound 2H 1H walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("bound 2H 1H running swing", MoveMode::kRunning);
+				t.CheckCanSwing("bound 2H 1H erratic swing", MoveMode::kErratic);
+				t.CheckCanBlock("bound 2H 1H block");
+
+				SetCamera(true);
+				SleepMs(300);
+				auto st1P = CaptureState();
+				t.CheckNoH2H(st1P, "bound 2H manual 1H 1P");
+				// Sheathe bound 2H while in 1st person (sheathOnHip=false) -> must dispel cleanly
+				t.CheckBoundSheatheDispel("bound 2H manual 1H back 1P sheathe", true, false);
+				SetCamera(false);
+
+				// Re-summon, toggle 1H while walking, sheathe while running -> must dispel cleanly
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1500);
+				SetMoveVec(0.0f, 1.0f, false);
+				SleepMs(150);
+				ToggleGrip();
+				SleepMs(450);
+				SetMoveVec(0.0f, 0.0f, true);
+				t.CheckBoundSheatheDispel("bound 2H manual 1H back running sheathe", true, false, 0, MoveMode::kRunning);
+
+				// Part B: sheathOnHip=true, manual 1H -> sheathe -> dispel; then 1H->2H -> sheathe -> dispel
+				SetSettings(true, false, true);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				ToggleGrip();
+				SleepMs(450);
+				t.CheckBoundSheatheDispel("bound 2H manual 1H hip sheathe", true, true);
+
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				ToggleGrip();
+				SleepMs(450);
+				ToggleGrip();
+				SleepMs(450);
+				auto stRev = CaptureState();
+				t.Check(stRev.graph3P.mode == 0, "bound 2H manual revert should return to 2H");
+				t.CheckCanSwing("bound 2H reverted 2H swing", MoveMode::kStanding);
+				t.CheckBoundSheatheDispel("bound 2H reverted 2H sheathe", false, true);
+			} });
+
+			suite.push_back({ "21_bound_2h_shield_manual_and_auto", [](TestContext& t) {
+				// Auto-grip shield (sheathOnHip=false)
+				SetSettings(false, true, false);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+
+				EquipItemAndWait(kIronShield, kLeftHandSlot);
+				auto st = CaptureState();
+				t.Check(st.graph3P.mode == 1, "bound 2H auto-grip shield should enter 1H");
+				t.Check(st.boundEffectCount == 1, "bound 2H must not dispel on auto-grip shield");
+				t.Check(st.graph3P.lt == 10, "3P iLeftHandType should be 10 (shield)");
+				t.Check(st.bones3P.shield > 0, "shield should be on 3P SHIELD bone");
+				t.CheckCanBlock("bound 2H auto-grip shield block");
+				t.CheckCanSwing("bound 2H auto-grip shield erratic swing", MoveMode::kErratic);
+
+				SetCamera(true);
+				SleepMs(300);
+				auto st1P = CaptureState();
+				t.Check(st1P.graph1P.lt == 10, "1P iLeftHandType should be 10 (shield) with bound 2H");
+				t.CheckNoH2H(st1P, "1P bound 2H + shield");
+				SetCamera(false);
+
+				UnequipItem(kIronShield, kLeftHandSlot);
+				SleepMs(600);
+				auto stRev = CaptureState();
+				t.Check(stRev.graph3P.mode == 0, "unequipping shield should auto-revert bound 2H to 2H");
+				t.Check(stRev.boundEffectCount == 1, "bound 2H should stay active on auto-revert from shield");
+				t.CheckCanSwing("bound 2H after auto-revert from shield", MoveMode::kStanding);
+				t.CheckCanBlock("bound 2H block after auto-revert from shield");
+
+				// Re-equip shield -> sheathe while holding shield (sheathOnHip=false) -> bound 2H MUST dispel, shield preserved
+				EquipItemAndWait(kIronShield, kLeftHandSlot);
+				t.CheckBoundSheatheDispel("bound 2H auto-grip shield back sheathe", true, false, kIronShield);
+
+				// Manual 1H + shield (sheathOnHip=true) -> sheathe while holding shield -> bound 2H MUST dispel, shield preserved
+				SetSettings(false, false, true);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				ToggleGrip();
+				SleepMs(450);
+				EquipItemAndWait(kIronShield, kLeftHandSlot);
+				t.CheckCanBlock("bound 2H manual 1H + shield block");
+				t.CheckCanSwing("bound 2H manual 1H + shield swing", MoveMode::kStanding);
+				t.CheckBoundSheatheDispel("bound 2H manual 1H + shield hip sheathe", true, true, kIronShield);
+			} });
+
+			suite.push_back({ "22_bound_2h_offhand_weapon_manual_and_auto", [](TestContext& t) {
+				// Auto-grip dagger (sheathOnHip=false)
+				SetSettings(false, true, false);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+
+				EquipItemAndWait(kIronDagger, kLeftHandSlot);
+				auto st = CaptureState();
+				t.Check(st.graph3P.mode == 1, "bound 2H auto-grip dagger should enter 1H");
+				t.Check(st.boundEffectCount == 1, "bound 2H must not dispel on auto-grip dagger");
+				t.Check(st.leftForm == kIronDagger, "dagger should be in left hand");
+				t.CheckCanSwing("bound 2H auto-grip dagger erratic swing", MoveMode::kErratic);
+
+				UnequipItem(kIronDagger, kLeftHandSlot);
+				SleepMs(600);
+				auto stRev = CaptureState();
+				t.Check(stRev.graph3P.mode == 0, "unequipping dagger should auto-revert bound 2H to 2H");
+				t.Check(stRev.boundEffectCount == 1, "bound 2H should stay active on auto-revert from dagger");
+				t.CheckCanSwing("bound 2H after auto-revert from dagger", MoveMode::kStanding);
+				t.CheckCanBlock("bound 2H block after auto-revert from dagger");
+
+				// Re-equip dagger -> sheathe while holding dagger (sheathOnHip=false) -> bound 2H MUST dispel, dagger preserved
+				EquipItemAndWait(kIronDagger, kLeftHandSlot);
+				t.CheckBoundSheatheDispel("bound 2H auto-grip dagger back sheathe", true, false, kIronDagger);
+
+				// Manual 1H + dagger (sheathOnHip=true) -> toggle back to 2H -> sheathe -> dispel
+				SetSettings(false, false, true);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				ToggleGrip();
+				SleepMs(450);
+				EquipItemAndWait(kIronDagger, kLeftHandSlot);
+				t.CheckCanSwing("bound 2H manual 1H + dagger swing", MoveMode::kStanding);
+				ToggleGrip();
+				SleepMs(500);
+				auto stManRev = CaptureState();
+				t.Check(stManRev.graph3P.mode == 0, "manual revert from dagger should return bound 2H to 2H");
+				t.Check(stManRev.leftForm != kIronDagger, "dagger should be unequipped on manual revert to 2H");
+				t.CheckCanSwing("bound 2H after manual revert from dagger", MoveMode::kStanding);
+				t.CheckBoundSheatheDispel("bound 2H after manual revert from dagger sheathe", false, true);
+			} });
+
+			suite.push_back({ "23_bound_2h_torch_and_spell_sheathe_dispel", [](TestContext& t) {
+				// Bound 2H + Torch sheathe dispel (sheathOnHip=false & true)
+				SetSettings(false, true, false);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				EquipItemAndWait(kTorch, kLeftHandSlot);
+				t.CheckCanSwing("bound 2H + torch erratic swing", MoveMode::kErratic);
+				t.CheckBoundSheatheDispel("bound 2H + torch back sheathe", true, false, kTorch);
+
+				SetSettings(false, true, true);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				EquipItemAndWait(kTorch, kLeftHandSlot);
+				t.CheckBoundSheatheDispel("bound 2H + torch hip sheathe", true, true, kTorch);
+
+				// Bound 2H + Flames spell sheathe dispel (sheathOnHip=false & true)
+				SetSettings(false, true, false);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
+				t.CheckCanSwing("bound 2H + Flames swing", MoveMode::kStanding);
+				t.CheckBoundSheatheDispel("bound 2H + Flames back sheathe", true, false, kFlamesSpell);
+
+				SetSettings(false, true, true);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1400);
+				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
+				t.CheckBoundSheatheDispel("bound 2H + Flames hip sheathe", true, true, kFlamesSpell);
+			} });
+
+			suite.push_back({ "24_locomotion_transitions_static_and_bound", [](TestContext& t) {
+				SetSettings(false, true, false);
+				// Static 2H: auto-grip equip/unequip while running for shield, dagger, and Flames
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+
+				// Shield while running
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(120);
+				EquipItemAndWait(kIronShield, kLeftHandSlot);
+				auto stRunSh = CaptureState();
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(stRunSh.graph3P.mode == 1 && stRunSh.graph3P.lt == 10, "auto-grip shield while running should enter 1H + shield");
+				t.CheckCanSwing("static shield walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("static shield erratic swing", MoveMode::kErratic);
+				SetMoveVec(0.0f, 1.0f, false);
+				SleepMs(100);
+				UnequipItem(kIronShield, kLeftHandSlot);
+				SleepMs(600);
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(CaptureState().graph3P.mode == 0, "auto-revert from shield while walking should return to 2H");
+				t.CheckCanSwing("static reverted from shield erratic swing", MoveMode::kErratic);
+
+				// Off-hand dagger while running
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(120);
+				EquipItemAndWait(kIronDagger, kLeftHandSlot);
+				auto stRunDag = CaptureState();
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(stRunDag.graph3P.mode == 1 && stRunDag.leftForm == kIronDagger, "auto-grip dagger while running should enter 1H + dagger");
+				t.CheckCanSwing("static dagger walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("static dagger erratic swing", MoveMode::kErratic);
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(100);
+				UnequipItem(kIronDagger, kLeftHandSlot);
+				SleepMs(600);
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(CaptureState().graph3P.mode == 0, "auto-revert from dagger while running should return to 2H");
+				t.CheckCanSwing("static reverted from dagger erratic swing", MoveMode::kErratic);
+
+				// Flames spell while running
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(120);
+				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
+				auto stRunSp = CaptureState();
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(stRunSp.graph3P.mode == 1 && stRunSp.leftForm == kFlamesSpell, "auto-grip Flames while running should enter 1H + Flames");
+				t.CheckCanSwing("static Flames walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("static Flames erratic swing", MoveMode::kErratic);
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(100);
+				UnequipSpell(kFlamesSpell, kLeftHandSlot);
+				SleepMs(600);
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(CaptureState().graph3P.mode == 0, "auto-revert from Flames while running should return to 2H");
+				t.CheckCanSwing("static reverted from Flames erratic swing", MoveMode::kErratic);
+
+				// Bound 2H: auto-grip equip/unequip while running for shield, dagger, and Flames + moving sheathe dispel
+				ResetPlayerClean();
+				SetSettings(false, true, false);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(1500);
+
+				// Bound + shield while running
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(120);
+				EquipItemAndWait(kIronShield, kLeftHandSlot);
+				auto stBSh = CaptureState();
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(stBSh.graph3P.mode == 1 && stBSh.boundEffectCount == 1 && stBSh.graph3P.lt == 10,
+					"bound 2H auto-grip shield while running should enter 1H without dispelling");
+				t.CheckCanSwing("bound shield walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("bound shield erratic swing", MoveMode::kErratic);
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(100);
+				UnequipItem(kIronShield, kLeftHandSlot);
+				SleepMs(600);
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(CaptureState().graph3P.mode == 0 && CaptureState().boundEffectCount == 1,
+					"bound 2H auto-revert from shield while running should return to 2H");
+				t.CheckCanSwing("bound reverted from shield erratic swing", MoveMode::kErratic);
+
+				// Bound + dagger while running
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(120);
+				EquipItemAndWait(kIronDagger, kLeftHandSlot);
+				auto stBDag = CaptureState();
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(stBDag.graph3P.mode == 1 && stBDag.boundEffectCount == 1 && stBDag.leftForm == kIronDagger,
+					"bound 2H auto-grip dagger while running should enter 1H without dispelling");
+				t.CheckCanSwing("bound dagger walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("bound dagger erratic swing", MoveMode::kErratic);
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(100);
+				UnequipItem(kIronDagger, kLeftHandSlot);
+				SleepMs(600);
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(CaptureState().graph3P.mode == 0 && CaptureState().boundEffectCount == 1,
+					"bound 2H auto-revert from dagger while running should return to 2H");
+				t.CheckCanSwing("bound reverted from dagger erratic swing", MoveMode::kErratic);
+
+				// Bound + Flames while running, then sheathe while running -> must dispel cleanly
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(120);
+				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
+				auto stBSp = CaptureState();
+				SetMoveVec(0.0f, 0.0f, true);
+				t.Check(stBSp.graph3P.mode == 1 && stBSp.boundEffectCount == 1 && stBSp.leftForm == kFlamesSpell,
+					"bound 2H auto-grip Flames while running should enter 1H without dispelling");
+				t.CheckCanSwing("bound Flames walking swing", MoveMode::kWalking);
+				t.CheckCanSwing("bound Flames erratic swing", MoveMode::kErratic);
+				t.CheckBoundSheatheDispel("bound 2H + Flames running sheathe", true, false, kFlamesSpell, MoveMode::kRunning);
 			} });
 
 			return suite;

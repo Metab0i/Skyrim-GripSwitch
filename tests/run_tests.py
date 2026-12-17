@@ -118,7 +118,7 @@ def main() -> int:
     parser.add_argument("--filter", default="", help="Optional substring filter on test names.")
     parser.add_argument("--no-exit", action="store_true", help="Leave Skyrim running after tests complete.")
     parser.add_argument("--no-build", action="store_true", help="Skip building and deploying DLLs.")
-    parser.add_argument("--timeout", type=int, default=240, help="Overall timeout in seconds (default: 240).")
+    parser.add_argument("--timeout", type=int, default=600, help="Overall timeout in seconds (default: 600).")
     parser.add_argument("--skyrim-dir", type=Path, default=DEFAULT_SKYRIM_DIR)
     parser.add_argument("--saves-dir", type=Path, default=DEFAULT_SAVES_DIR)
     args = parser.parse_args()

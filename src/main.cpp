@@ -103,6 +103,7 @@ namespace GripSwitch
 		std::atomic<float>      g_swingSpeedScale{ 1.0f };
 		std::atomic<std::uint64_t> g_sheathSeq{ 0 };
 		std::atomic<std::uint64_t> g_boundSheatheDispelUntilMs{ 0 };
+		void RestorePreservedLeftHand(RE::Actor* a_player, RE::FormID a_leftId);
 		std::atomic<std::uint64_t> g_suppressRightAutoRestoreMs{ 0 };
 		std::atomic<std::uint64_t> g_allowTwoHandDrawUntilMs{ 0 };
 		std::atomic<std::uint64_t> g_pendingRevertSeq{ 0 };
@@ -1013,9 +1014,27 @@ namespace GripSwitch
 							const bool sameBoundRecast = isTracked;
 							RE::FormID recastSpellId = 0;
 							if (sameBoundRecast) {
-								if (auto* leftMagic = a_actor->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand]) {
-									if (auto* sp = leftMagic->As<RE::SpellItem>()) {
-										recastSpellId = sp->GetFormID();
+								for (auto hand : { RE::Actor::SlotTypes::kLeftHand, RE::Actor::SlotTypes::kRightHand }) {
+									if (auto* magic = a_actor->GetActorRuntimeData().selectedSpells[hand]) {
+										if (auto* sp = magic->As<RE::SpellItem>(); sp && IsSpellBoundWeapon(sp)) {
+											recastSpellId = sp->GetFormID();
+											break;
+										}
+									}
+								}
+								if (!recastSpellId) {
+									if (auto* mt = a_actor->AsMagicTarget()) {
+										if (auto* list = mt->GetActiveEffectList()) {
+											for (auto* eff : *list) {
+												if (eff && eff->spell && eff->effect && eff->effect->baseEffect &&
+													eff->effect->baseEffect->HasArchetype(RE::EffectArchetypes::ArchetypeID::kBoundWeapon) &&
+													!eff->flags.any(RE::ActiveEffect::Flag::kInactive) &&
+													!eff->flags.any(RE::ActiveEffect::Flag::kDispelled)) {
+													recastSpellId = eff->spell->GetFormID();
+													break;
+												}
+											}
+										}
 									}
 								}
 							}
@@ -1087,14 +1106,15 @@ namespace GripSwitch
 			RE::TESObjectWEAP* directOneHandWeap = nullptr;
 			std::int32_t directOneHandType = 0;
 			bool directAutoSwitched = false;
+			bool directBackDraw = false;
 			if (isPlayer && !g_armed && !g_tracked && a_object && g_slots.ready()) {
 				if (auto* weap = a_object->As<RE::TESObjectWEAP>()) {
 					const bool leftOnly = a_slot && g_slots.left && a_slot->GetFormID() == g_slots.left->GetFormID();
 					if (!leftOnly && IsSwitchableTwoHand(weap)) {
 						const bool isRemembered = Settings::Get().rememberGrip && !weap->IsBound() &&
 						                          g_remembered1H.contains(weap->GetFormID());
-						const bool isAutoLeft = !isRemembered && Settings::Get().autoGripSwitch &&
-						                        HasValidLeftHandItem(a_actor, weap, weap->IsBound());
+						const bool isAutoLeft = !isRemembered && !weap->IsBound() && Settings::Get().autoGripSwitch &&
+						                        HasValidLeftHandItem(a_actor, weap, false);
 						if (isRemembered || isAutoLeft) {
 							directOneHandWeap = weap;
 							directOneHandType = static_cast<std::int32_t>(OneHandAnimType(weap));
@@ -1106,7 +1126,15 @@ namespace GripSwitch
 							g_autoSwitched = isAutoLeft;
 							g_oarOneHandType.store(static_cast<std::int8_t>(directOneHandType), std::memory_order_release);
 							g_swingSpeedScale.store(OneHandSpeedScale(weap), std::memory_order_release);
-							a_actor->SetGraphVariableInt("iGripSwitchMode", 1);
+							const auto ws = a_actor->AsActorState()->GetWeaponState();
+							directBackDraw = !Settings::Get().sheathOnHip &&
+								(ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kDrawing || ws == RE::WEAPON_STATE::kWantToDraw);
+							if (directBackDraw) {
+								g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 1500, std::memory_order_release);
+								a_actor->SetGraphVariableInt("iGripSwitchMode", 0);
+							} else {
+								a_actor->SetGraphVariableInt("iGripSwitchMode", 1);
+							}
 						}
 					}
 				}
@@ -1132,9 +1160,11 @@ namespace GripSwitch
 							process->equippedObjects[RE::AIProcess::Hands::kLeft] = nullptr;
 						}
 					}
-					a_actor->SetGraphVariableInt("iGripSwitchMode", 1);
-					if (!directOneHandWeap->IsBound()) {
-						ScheduleSheathToHip(directOneHandWeap->GetFormID(), 0);
+					if (!directBackDraw) {
+						a_actor->SetGraphVariableInt("iGripSwitchMode", 1);
+						if (!directOneHandWeap->IsBound()) {
+							ScheduleSheathToHip(directOneHandWeap->GetFormID(), 0);
+						}
 					}
 					Diag::Trace("equipped {} 1H weapon {:08X} '{}' directly in 1H grip (type={})",
 						directAutoSwitched ? "auto-grip" : "remembered",
@@ -1303,13 +1333,47 @@ namespace GripSwitch
 				if (isSheathe) {
 					g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
 					if (weap->IsBound()) {
+						const auto* leftObj = player->GetEquippedObject(true);
+						const RE::FormID preservedLeftId = (leftObj && leftObj != weap) ? leftObj->GetFormID() : 0;
 						if (g_tracked == id || g_armed.load() == id) {
 							g_boundSheatheDispelUntilMs.store(::GetTickCount64() + 2000, std::memory_order_release);
-							const auto* leftObj = player->GetEquippedObject(true);
-							if (!leftObj || leftObj == weap) {
+							if (!preservedLeftId) {
 								ClearGripQuiet(player, weap, "bound weapon sheathed");
 							}
 						}
+						// Safety net: if BoundItemEffect misses ActorInventoryEvent(kWeaponSheathed),
+						// force-dispel once the actor reaches kSheathed and restore any left-hand item.
+						AddDelayedTask(150, [id, preservedLeftId] {
+							auto* p = RE::PlayerCharacter::GetSingleton();
+							if (!p) return;
+							if (p->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kSheathed) return;
+							bool dispelledAny = false;
+							if (auto* mt = p->AsMagicTarget()) {
+								if (auto* list = mt->GetActiveEffectList()) {
+									for (auto* eff : *list) {
+										if (eff && eff->effect && eff->effect->baseEffect &&
+											eff->effect->baseEffect->HasArchetype(RE::EffectArchetypes::ArchetypeID::kBoundWeapon) &&
+											!eff->flags.any(RE::ActiveEffect::Flag::kInactive) &&
+											!eff->flags.any(RE::ActiveEffect::Flag::kDispelled)) {
+											eff->Dispel(false);
+											dispelledAny = true;
+										}
+									}
+								}
+							}
+							if (g_tracked == id || g_armed.load() == id) {
+								auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
+								ClearGripQuiet(p, w, "bound weapon sheathed (safety dispel)");
+							}
+							if (dispelledAny && preservedLeftId) {
+								Diag::Trace("safety-dispelled bound 2H {:08X} on sheathe; restoring left {:08X}", id, preservedLeftId);
+								AddDelayedTask(80, [preservedLeftId] {
+									if (auto* pl = RE::PlayerCharacter::GetSingleton()) {
+										RestorePreservedLeftHand(pl, preservedLeftId);
+									}
+								});
+							}
+						});
 					} else if (g_tracked == id || (Settings::Get().rememberGrip && g_remembered1H.contains(id))) {
 						if (Settings::Get().sheathOnHip) {
 							ScheduleSheathToHip(id, 0);
@@ -1626,7 +1690,7 @@ namespace GripSwitch
 					const auto ws = player ? player->AsActorState()->GetWeaponState() : RE::WEAPON_STATE::kSheathed;
 					const bool validState = isSheatheEvt
 						? (ws == RE::WEAPON_STATE::kDrawn)
-						: (ws == RE::WEAPON_STATE::kSheathed);
+						: (ws == RE::WEAPON_STATE::kSheathed || ws == RE::WEAPON_STATE::kWantToDraw);
 					if (player && weap && player->GetEquippedObject(false) == weap && validState) {
 						const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
 						const auto weapId = weap->GetFormID();
