@@ -47,14 +47,29 @@ bDebugLogging = false
 
 ## How It Works
 
+### Core Functionality
+
 When toggling a two-handed weapon to one-handed grip, GripSwitch updates player state in place without unequipping/re-equipping and without persistently mutating `TESObjectWEAP`:
 
-1. **Behavior graph & sheath node**: sets `iGripSwitchMode = 1` and notifies `GripSwitchEvent` (driven by the included `GripSwitch` Nemesis behavior patch), updates hand graph variables so the weapon stays in the right hand with full 1H idle, locomotion, block, and attack animations, and moves the sheathed weapon node between hip (1H) and back (2H).
+1. **Behavior graph & sheath node**: sets `iGripSwitchMode = 1` and notifies `GripSwitchEvent` (driven by the included `GripSwitch` Nemesis behavior patch), updates hand graph variables so the weapon stays in the right hand with full 1H idle, locomotion, block, and attack animations, and moves the sheathed weapon node between hip (1H) and back (2H) according to `bSheathOnHip`.
 2. **Player-only hooks (zero NPC impact)**: shifts only the player's `AIProcess::equippedForms` from `BothHands` to `RightHand` and clears `AIProcess::equippedObjects[kLeft]`. Runtime hooks handle the rest strictly for the player:
    - `OpenAnimationReplacer` (`IsEquippedTypeCondition::EvaluateImpl`): reports 1H weapon type for the player so modded OAR 1H animations apply without affecting NPCs.
    - `PlayerCharacter::ActorValueOwner::GetActorValue` (`kWeaponSpeedMult`): scales swing speed so 2H weapons keep their original 2H swing speed in 1H grip.
    - `AttackBlockHandler::ProcessButton`: temporarily scopes 1H weapon metadata only for the synchronous input call so blocking and bashing work with an empty left hand.
+   - `PlayerCharacter::NotifyAnimationGraph`: when `bSheathOnHip = false`, temporarily switches to 2H graph variables around `Unequip` and `WeapEquip` so 1H-gripped two-handed weapons play full 2H back-sheathe and back-draw animations, then restores 1H variables on `WeaponSheathe` / `WeapEquip_Out`.
 3. **Equip/bound hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject`, `UnequipObject`, and `DoEquipSpell` handle weapon swaps, 2H bound summons, off-hand equips, and optional auto-grip switching (suppressing Skyrim's InventoryMenu right-hand auto-restore and scoping 1H metadata during left-hand equips); a vtable hook on `BoundItemEffect::ProcessEvent` prevents off-hand equips from dispelling a bound 2H weapon while preserving sheathe dispel; SKSE cosave callbacks (`GRPS`) persist remembered per-weapon 1H grip state across saves.
+
+### Testing Modality
+
+Because Skyrim behavior-graph and animation bugs rarely reproduce outside the live engine, GripSwitch includes an optional, unattended in-game SKSE test harness (`tests/plugin/test_runner.cpp` + `tests/run_tests.py`, excluded from release packages):
+
+- **Architecture & IPC**: `GripSwitchTests.dll` is built behind `-DGRIPSWITCH_BUILD_TESTS=ON` and stays completely dormant unless `tests/run_tests.py` writes a temporary `GripSwitchTests.cfg` (cleaned up on exit). On launch, it loads any user-supplied `--save`, drives GripSwitch over SKSE's messaging interface (`src/test_ipc.h`: toggle grip, toggle settings in memory without touching `GripSwitch.ini`, query internal state), runs the suite on a worker thread synchronized with the game thread, writes structured results to `tests/results.json`, and exits Skyrim cleanly.
+- **Live engine assertions**: Instead of relying on screenshots or manual observation, each test inspects live engine state directly:
+  - **Animation graph**: active 1st-person and 3rd-person Havok `.hkx` clips (`hkbBehaviorGraph::activeNodes`) and graph variables (`iGripSwitchMode`, `iRightHandType`, `iRightHandEquipped`, `iLeftHandType`, `iState`) to catch H2H fallbacks and leaked 2H idle/run clips.
+  - **Event timeline**: records `BSAnimationGraphEvent` streams (`BeginWeaponDraw`, `weaponDraw`, `BeginWeaponSheathe`, `WeaponSheathe`, `preHitFrame`, `weaponSwing`, `HitFrame`, `attackStop`, `blockStartOut`, `blockStop`) to verify draw/sheathe animation type, detect double-draw cut-offs, verify swing/block completion, and catch infinite swing-restart loops.
+  - **3D skeleton & effects**: checks 3P `NiNode` attachments (`WEAPON`, `WeaponBack`, `WeaponMace`/`WeaponAxe`/`WeaponSword`, `SHIELD`, `Torch`) and active bound-weapon magic effects (`boundEffectCount`) to catch invisible/detached weapons, wrong sheath placement, and stacked or prematurely dispelled bound weapons.
+  - **Movement injection**: drives `PlayerControls::data.moveInputVec` and `running` on the game thread to test standing, walking, running, and rapid 4-diagonal erratic strafing during swings and unsheathes without needing window focus.
+- **Debugging & regression workflow**: `--filter <substring>` runs isolated tests in under a minute during root-cause debugging, and every failure dumps a full JSON snapshot (graph variables, active 1P/3P clips, bone counts, and recent animation events) alongside `GripSwitch.log`. Once an isolated fix passes, the full 15-test suite runs end-to-end across static and bound 2H weapons, manual and auto-grip, hip and back sheathing, left-hand torch/shield/spell/dagger, 1P/3P, remembered swaps, dual-wield regression, and movement to catch regressions before release.
 
 ## Building from Source
 
