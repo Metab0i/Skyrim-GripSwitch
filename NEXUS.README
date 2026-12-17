@@ -5,15 +5,24 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [youtube]EC714w_2API[/youtube]
 
 [size=4][b]Features[/b][/size]
+
+[b]Configurable Features[/b]
 [list]
-[*]Seamless 2H ↔ 1H grip toggle (default key: [b]G[/b], rebindable to any key or mouse button).
-[*]Optional auto-grip switch: automatically switches to 1H when equipping a left-hand spell, shield, torch, or off-hand weapon, and reverts to 2H when the left hand is unequipped.
+[*]Rebindable grip toggle hotkey (default: [b]G[/b]; supports any keyboard key or mouse button).
+[*]Auto-grip switch (off by default): automatically switches to 1H when equipping a left-hand spell, shield, torch, or off-hand weapon, and reverts to 2H when the left hand is unequipped.
+[*]1H sheathing position (hip sheathing off by default): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable [b]Sheathe 1H grip on hip[/b] ([code]bSheathOnHip = true[/code]) to sheathe on the hip with 1H animations.
+[*]Remember weapon grip (on by default): persists 1H grip per physical weapon across unequip/re-equip and saves via SKSE cosave (bound weapons are excluded).
+[*]On-screen grip notifications (on by default) and optional debug logging (off by default).
+[/list]
+
+[b]Other Features[/b]
+[list]
+[*]Seamless 2H ↔ 1H grip toggle without sheathing or re-equipping.
 [*]Full left-hand support in 1H mode: spells, off-hand melee weapons (dual-wielding), 1H bound weapons, shields, and torches.
 [*]Zero NPC impact: base weapon records are never persistently modified.
-[*]Preserves original 2H swing speed in 1H grip, supports blocking/bashing with an empty left hand, and lets you choose between hip or back sheathing in 1H mode (with full 2H back-sheathe and back-draw animations when hip sheathing is off).
+[*]Preserves original 2H swing speed in 1H grip and supports blocking/bashing with an empty left hand.
 [*]Bound 2H weapon support: cast left-hand spells or block without dispelling, clean recasts, and vanilla sheathe dispel.
 [*]Uses your installed OAR 1H idle and combat animations automatically (player-only).
-[*]Remembers 1H grip per physical weapon across unequip/re-equip and saves via SKSE cosave (configurable).
 [/list]
 
 [size=4][b]Requirements[/b][/size]

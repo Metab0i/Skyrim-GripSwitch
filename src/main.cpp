@@ -56,7 +56,7 @@ namespace GripSwitch
 			showNotification = ini.GetBoolValue("General", "bShowNotification", true);
 			rememberGrip = ini.GetBoolValue("General", "bRememberWeaponGrip", true);
 			autoGripSwitch = ini.GetBoolValue("General", "bAutoGripSwitch", false);
-			sheathOnHip = ini.GetBoolValue("General", "bSheathOnHip", true);
+			sheathOnHip = ini.GetBoolValue("General", "bSheathOnHip", false);
 			debugLogging = ini.GetBoolValue("General", "bDebugLogging", false);
 			Diag::SetEnabled(debugLogging);
 		}
@@ -81,7 +81,7 @@ namespace GripSwitch
 		bool          showNotification{ true };
 		bool          rememberGrip{ true };
 		bool          autoGripSwitch{ false };
-		bool          sheathOnHip{ true };
+		bool          sheathOnHip{ false };
 		bool          debugLogging{ false };
 	};
 
