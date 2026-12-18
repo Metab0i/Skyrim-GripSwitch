@@ -98,7 +98,7 @@ def print_report(data: dict) -> int:
                 f"3P(rt={st.get('rt3')},re={st.get('re3')},lt={st.get('lt3')},m={st.get('mode3')},iSt={st.get('iState3')}) "
                 f"1P(rt={st.get('rt1')},re={st.get('re1')},lt={st.get('lt1')},m={st.get('mode1')})"
             )
-            print(f"            bones3={st.get('bones3')}")
+            print(f"            bones3={st.get('bones3')} bones1={st.get('bones1')}")
             clips3 = st.get("clips3", [])
             clips1 = st.get("clips1", [])
             if clips3:
