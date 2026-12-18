@@ -1506,6 +1506,8 @@ namespace GripSwitchTests
 				t.Check(st.graph3P.mode == 1, "auto-grip torch should enter 1H");
 				t.Check(st.leftForm == kTorch, "torch should be in left hand");
 				t.CheckNoH2H(st, "auto-grip torch");
+				t.Check(!ClipsContainAny(st.graph3P.clips, { "2hm_", "2hw_", "2hc_" }),
+					"auto-grip torch should not leave 2H clip active");
 				t.CheckCanSwing("auto-grip torch erratic move", true);
 
 				// Sheathe & unsheathe with torch (standing & running)
@@ -2778,6 +2780,109 @@ namespace GripSwitchTests
 				}
 			} });
 
+			suite.push_back({ "32_locomotion_torch_equip_and_re_equip_2h", [](TestContext& t) {
+				// Part A: Drawn 2H weapon while running -> equip Torch (auto-grip) -> must NOT stay in 2H hold/locomotion clip
+				struct Source2H {
+					const char*  name;
+					RE::FormID   weapId;
+					bool         isBound;
+					std::int32_t expected2HRt;
+				};
+				static constexpr Source2H kSources[] = {
+					{ "warhammer", kIronWarhammer, false, 6 },
+					{ "greatsword", kIronGreatsword, false, 5 },
+					{ "bound_axe", 0, true, 6 },
+				};
+				for (const auto& src : kSources) {
+					ResetPlayerClean();
+					SetSettings(false, true, false);
+					if (src.isBound) {
+						CastBoundSpell(kBoundBattleaxeSpell, false);
+						SleepMs(1200);
+					} else {
+						EquipItem(src.weapId, kBothHandsSlot);
+						SleepMs(250);
+						DrawAndWait(true);
+					}
+
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(250);
+					EquipItem(kTorch, kLeftHandSlot);
+					SleepMs(700);
+					auto stRun = CaptureState();
+					SetMoveVec(0.0f, 0.0f, true);
+
+					const std::string pfx = std::string("BugA running+torch ") + src.name;
+					t.Check(stRun.graph3P.mode == 1, pfx + ": expected 1H mode=1");
+					t.Check(stRun.leftForm == kTorch, pfx + ": torch should be equipped in left hand");
+					t.Check(stRun.speed > 40.0f, pfx + ": expected running Speed>40, got " + std::to_string(stRun.speed));
+					t.Check(!ClipsContainAny(stRun.graph3P.clips, { "2hm_", "2hw_", "2hc_" }),
+						pfx + ": 2H locomotion/hold clip still active while running after equipping torch");
+					t.CheckNoH2H(stRun, pfx);
+					t.CheckRenderedModels(stRun, pfx);
+				}
+
+				// Part B: 2H in 1H grip with Torch/Flames/Shield -> take off left-hand AND take off 2H ->
+				// equip 2H weapon while running -> must play 2H locomotion clip immediately (not 1H/H2H until stopping)
+				struct LeftKindItem {
+					const char* name;
+					RE::FormID  id;
+					bool        isSpell;
+				};
+				static constexpr LeftKindItem kLeftItems[] = {
+					{ "torch", kTorch, false },
+					{ "flames", kFlamesSpell, true },
+					{ "shield", kIronShield, false },
+				};
+				for (bool rememberGrip : { false, true }) {
+					for (const auto& li : kLeftItems) {
+						ResetPlayerClean();
+						SetSettings(rememberGrip, true, false);
+						EquipItem(kIronWarhammer, kBothHandsSlot);
+						SleepMs(250);
+						DrawAndWait(true);
+
+						if (li.isSpell) {
+							EquipSpell(li.id, kLeftHandSlot);
+						} else {
+							EquipItem(li.id, kLeftHandSlot);
+						}
+						SleepMs(450);
+
+						// Take off everything (left-hand item AND 2H weapon)
+						if (li.isSpell) {
+							UnequipSpell(li.id, kLeftHandSlot);
+						} else {
+							UnequipItem(li.id, kLeftHandSlot);
+						}
+						SleepMs(250);
+						UnequipItem(kIronWarhammer, kBothHandsSlot);
+						SleepMs(450);
+
+						// While running (in combat stance), equip 2H weapon again
+						DrawAndWait(true);
+						SetMoveVec(0.0f, 1.0f, true);
+						SleepMs(250);
+						EquipItem(kIronWarhammer, kBothHandsSlot);
+						SleepMs(1200);
+						auto stReequip = CaptureState();
+						SetMoveVec(0.0f, 0.0f, true);
+
+						const std::string pfx = std::string("BugB strip(") + li.name + ",rem=" +
+							(rememberGrip ? "1" : "0") + ")->run+equip2H";
+						t.Check(stReequip.rightForm == kIronWarhammer, pfx + ": warhammer should be equipped");
+						t.Check(stReequip.graph3P.mode == 0, pfx + ": expected 2H mode=0 after stripping all");
+						t.Check(stReequip.graph3P.rt == 6, pfx + ": expected 3P rt=6 (2HW)");
+						t.Check(stReequip.speed > 40.0f, pfx + ": expected running Speed>40, got " + std::to_string(stReequip.speed));
+						t.Check(!ClipsContainAny(stReequip.graph3P.clips, { "1hm_", "h2h_", "handtohand" }),
+							pfx + ": non-2H clip active while running after re-equipping 2H");
+						t.Check(ClipsContainAny(stReequip.graph3P.clips, { "2hw_", "2hm_" }),
+							pfx + ": expected 2H locomotion/hold clip while running after re-equipping 2H");
+						t.CheckRenderedModels(stReequip, pfx);
+					}
+				}
+			} });
+
 
 			return suite;
 		}
@@ -2885,7 +2990,8 @@ namespace GripSwitchTests
 			}
 			for (const auto& tc : baseSuite) {
 				if (tc.name == "15_movement_walk_run_erratic" ||
-					tc.name == "24_locomotion_transitions_static_and_bound") {
+					tc.name == "24_locomotion_transitions_static_and_bound" ||
+					tc.name == "32_locomotion_torch_equip_and_re_equip_2h") {
 					continue;
 				}
 				runnable.push_back({ tc.name + "_moving", tc.fn, true, false });

@@ -526,7 +526,122 @@ namespace GripSwitch
 			return false;
 		}
 
-		void ReassertOneHandGraph(RE::Actor* a_player, RE::TESObjectWEAP* a_weap, bool a_notify = false)
+		void ReassertOneHandGraph(RE::Actor* a_player, RE::TESObjectWEAP* a_weap, bool a_notify = false);
+		bool HasMismatchedLocomotionClips(RE::Actor* a_player, bool a_expectOneHand)
+		{
+			RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+			if (!a_player || !a_player->GetAnimationGraphManager(mgr) || !mgr || mgr->graphs.empty()) {
+				return false;
+			}
+			auto* graph = mgr->graphs[0].get();
+			if (!graph || !graph->behaviorGraph || !graph->behaviorGraph->activeNodes) {
+				return false;
+			}
+			for (int i = 0; i < graph->behaviorGraph->activeNodes->size(); ++i) {
+				auto& ni = (*graph->behaviorGraph->activeNodes)[i];
+				auto* node = ni.nodeClone ? ni.nodeClone : ni.nodeTemplate;
+				auto* clip = skyrim_cast<RE::hkbClipGenerator*>(node);
+				if (!clip || !clip->animationName.c_str()) {
+					continue;
+				}
+				std::string name(clip->animationName.c_str());
+				for (auto& c : name) {
+					c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+				}
+				if (name.find("_equip") != std::string::npos || name.find("_unequip") != std::string::npos) {
+					continue;
+				}
+				if (a_expectOneHand) {
+					if (name.find("2hm_") != std::string::npos ||
+						name.find("2hw_") != std::string::npos ||
+						name.find("2hc_") != std::string::npos) {
+						return true;
+					}
+				} else {
+					if (name.find("1hm_walk") != std::string::npos ||
+						name.find("1hm_run") != std::string::npos) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		std::atomic<std::uint64_t> g_suppressMoveStartUntilMs{ 0 };
+
+		void ScheduleLocomotionRefresh(RE::FormID a_weapId, bool a_expectOneHand, int a_delayMs = 50)
+		{
+			static std::atomic<std::uint64_t> locoRefreshSeq{ 0 };
+			const auto seq = ++locoRefreshSeq;
+			auto step = std::make_shared<std::function<void(int)>>();
+			*step = [a_weapId, a_expectOneHand, seq, step](int retriesLeft) {
+				if (locoRefreshSeq.load(std::memory_order_acquire) != seq) {
+					return;
+				}
+				auto* p = RE::PlayerCharacter::GetSingleton();
+				auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_weapId);
+				if (!p || !w || p->GetEquippedObject(false) != w) {
+					return;
+				}
+				if (a_expectOneHand ? (g_tracked != a_weapId) : (g_tracked != 0)) {
+					return;
+				}
+				if (p->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kDrawn) {
+					return;
+				}
+				if (a_expectOneHand && g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) != 0) {
+					return;
+				}
+				float speed = 0.0f;
+				p->GetGraphVariableFloat("Speed", speed);
+				if (speed <= 20.0f) {
+					return;
+				}
+				const std::int32_t desiredMode = a_expectOneHand ? 1 : 0;
+				const bool smBad = HasMismatchedGripStateMachine(p, desiredMode);
+				const bool clipBad = HasMismatchedLocomotionClips(p, a_expectOneHand);
+				if (!smBad && !clipBad) {
+					return;
+				}
+				if (a_expectOneHand) {
+					ReassertOneHandGraph(p, w, false);
+				}
+				if (smBad) {
+					p->NotifyAnimationGraph("GripSwitchEvent");
+					Diag::Trace("loco-refresh: sent GripSwitchEvent (mode={}, rem={})", desiredMode, retriesLeft);
+					if (retriesLeft > 0) {
+						AddDelayedTask(60, [step, retriesLeft] { (*step)(retriesLeft - 1); });
+					}
+				} else if (clipBad) {
+					g_suppressMoveStartUntilMs.store(::GetTickCount64() + 220, std::memory_order_release);
+					p->NotifyAnimationGraph("MoveStop");
+					Diag::Trace("loco-refresh: MoveStop + 220ms MoveStart hold for {:08X} (expect1H={}, rem={})",
+						a_weapId, a_expectOneHand, retriesLeft);
+					AddDelayedTask(220, [a_weapId, a_expectOneHand, seq, step, retriesLeft] {
+						g_suppressMoveStartUntilMs.store(0, std::memory_order_release);
+						auto* pl = RE::PlayerCharacter::GetSingleton();
+						auto* wp = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_weapId);
+						if (!pl || !wp || pl->GetEquippedObject(false) != wp) {
+							return;
+						}
+						if (a_expectOneHand ? (g_tracked != a_weapId) : (g_tracked != 0)) {
+							return;
+						}
+						float sp = 0.0f;
+						pl->GetGraphVariableFloat("Speed", sp);
+						if (sp > 20.0f && pl->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn) {
+							pl->NotifyAnimationGraph("MoveStart");
+						}
+						if (retriesLeft > 1 && locoRefreshSeq.load(std::memory_order_acquire) == seq) {
+							AddDelayedTask(120, [step, retriesLeft] { (*step)(retriesLeft - 2); });
+						}
+					});
+				}
+			};
+			AddDelayedTask(a_delayMs, [step] { (*step)(8); });
+		}
+
+		void ReassertOneHandGraph(RE::Actor* a_player, RE::TESObjectWEAP* a_weap, bool a_notify)
 		{
 			if (!a_player || !a_weap || !g_tracked || a_weap->GetFormID() != g_tracked ||
 				g_revertingTo2H.load(std::memory_order_acquire)) return;
@@ -1602,6 +1717,9 @@ namespace GripSwitch
 						};
 						AddDelayedTask(15, [syncGrip] { (*syncGrip)(25); });
 					}
+					else if (IsSwitchableTwoHand(weap)) {
+						ScheduleLocomotionRefresh(id, g_tracked == id, 40);
+					}
 					return RE::BSEventNotifyControl::kContinue;
 				}
 				++g_sheathSeq;
@@ -1623,6 +1741,9 @@ namespace GripSwitch
 				} else if (!g_armed && !g_tracked && Settings::Get().rememberGrip &&
 				           !weap->IsBound() && g_remembered1H.contains(id)) {
 					ScheduleRememberedGrip(id, 40, "weaponDraw");
+				}
+				if (IsSwitchableTwoHand(weap)) {
+					ScheduleLocomotionRefresh(id, g_tracked == id, 60);
 				}
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -1892,6 +2013,10 @@ namespace GripSwitch
 
 		bool OnPlayerNotifyAnimationGraph(RE::IAnimationGraphManagerHolder* a_this, const RE::BSFixedString& a_eventName)
 		{
+			if (a_eventName == "MoveStart" &&
+				::GetTickCount64() < g_suppressMoveStartUntilMs.load(std::memory_order_acquire)) {
+				return false;
+			}
 			if (!Settings::Get().sheathOnHip && g_tracked) {
 				const bool isSheatheEvt = (a_eventName == "Unequip" || a_eventName == "Unequip_NoSound");
 				const bool isDrawEvt = (a_eventName == "WeapEquip");
