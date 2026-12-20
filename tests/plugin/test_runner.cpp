@@ -440,10 +440,10 @@ namespace GripSwitchTests
 
 		// --- Engine action drivers ---
 
-		void SetSettings(bool a_remember, bool a_autoGrip, bool a_sheathOnHip)
+		void SetSettings(bool a_remember, bool a_autoGrip, bool a_sheathOnHip, bool a_allowLeftHand2H = true)
 		{
 			RunOnGameThread([=] {
-				GripSwitchIPC::TestSettings s{ a_remember, a_autoGrip, a_sheathOnHip };
+				GripSwitchIPC::TestSettings s{ a_remember, a_autoGrip, a_sheathOnHip, a_allowLeftHand2H };
 				if (auto* msg = SKSE::GetMessagingInterface()) {
 					msg->Dispatch(GripSwitchIPC::kSetSettings, &s, sizeof(s), GripSwitchIPC::kPluginName);
 				}
@@ -3490,6 +3490,99 @@ namespace GripSwitchTests
 						pfx + " revert: expected Bound Battleaxe back in 2H mode");
 					t.Check(!ClipsContainAny(stRev.graph3P.clips, { "1hm_walk", "1hm_run" }),
 						pfx + " revert: 1H locomotion clip still active while running after auto-revert to 2H");
+				}
+			} });
+			suite.push_back({ "37_lh2h_toggle_same_form_sheath", [](TestContext& t) {
+				// A. Toggle OFF: allowLeftHand2H=false must not allow 2H in left hand.
+				ResetPlayerClean();
+				SetSettings(false, true, false, false);
+				EquipItem(kIronWarhammer, kLeftHandSlot);
+				SleepMs(300);
+				DrawAndWait(true);
+				SleepMs(300);
+				auto stOff = CaptureState();
+				t.Check(stOff.modState.leftTracked == 0 && stOff.graph3P.mode == 0,
+					"LH2H toggle OFF: expected leftTracked=0 and 2H mode=0, got leftTracked=" +
+					std::to_string(stOff.modState.leftTracked) + " mode=" + std::to_string(stOff.graph3P.mode));
+
+				// B. Same-FormID dual-wield (2x Iron Warhammer): ensure 2 copies in inventory.
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* wh = RE::TESForm::LookupByID<RE::TESBoundObject>(kIronWarhammer);
+					if (player && wh) {
+						auto counts = player->GetInventoryCounts([wh](RE::TESBoundObject& a_item) {
+							return &a_item == wh;
+						});
+						auto it = counts.find(wh);
+						const int have = it != counts.end() ? it->second : 0;
+						if (have < 2) {
+							player->AddObjectToContainer(wh, nullptr, 2 - have, nullptr);
+						}
+					}
+				});
+				SleepMs(150);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+				EquipItem(kIronWarhammer, kLeftHandSlot);
+				SleepMs(450);
+				auto stSame = CaptureState();
+				t.Check(stSame.rightForm == kIronWarhammer && stSame.leftForm == kIronWarhammer &&
+				        stSame.graph3P.mode == 1 && stSame.modState.leftTracked == kIronWarhammer,
+					"Same-FormID dual 2H: expected 2x Iron Warhammer in 1H mode with leftTracked set");
+				t.CheckRenderedModels(stSame, "Same-FormID dual 2H");
+				t.CheckCanSwing("Same-FormID dual 2H right", true);
+				t.CheckCanSwingLeftButton("Same-FormID dual 2H left");
+				t.CheckCanDualAttackButton("Same-FormID dual 2H dual");
+
+				// Unequip left copy -> must auto-revert right copy to 2H cleanly.
+				UnequipItem(kIronWarhammer, kLeftHandSlot);
+				SleepMs(550);
+				auto stRev = CaptureState();
+				t.Check(stRev.rightForm == kIronWarhammer && stRev.graph3P.mode == 0 && stRev.modState.leftTracked == 0,
+					"Same-FormID dual 2H unequip left: expected right Warhammer reverted to 2H mode=0, leftTracked=0");
+				t.CheckCanSwing("Same-FormID dual 2H revert swing", false);
+				t.CheckCanBlock("Same-FormID dual 2H revert block");
+
+				// Re-equip 2nd copy in left, then manual G toggle -> must revert to 2H cleanly.
+				EquipItem(kIronWarhammer, kLeftHandSlot);
+				SleepMs(450);
+				ToggleGrip();
+				SleepMs(550);
+				auto stTog = CaptureState();
+				t.Check(stTog.rightForm == kIronWarhammer && stTog.graph3P.mode == 0 && stTog.modState.leftTracked == 0,
+					"Same-FormID dual 2H manual G: expected reverted to 2H mode=0, leftTracked=0");
+				t.CheckCanSwing("Same-FormID dual 2H manual G swing", false);
+				t.CheckCanBlock("Same-FormID dual 2H manual G block");
+
+				// C. Left-hand 2H sheathing & unsheathing with sheathOnHip=false and sheathOnHip=true.
+				for (bool hip : { false, true }) {
+					const std::string pfx = std::string("Dual2H sheath hip=") + (hip ? "1" : "0");
+					ResetPlayerClean();
+					SetSettings(false, true, hip, true);
+					EquipItem(kIronWarhammer, kBothHandsSlot);
+					SleepMs(200);
+					DrawAndWait(true);
+					EquipItem(kIronGreatsword, kLeftHandSlot);
+					SleepMs(450);
+
+					DrawAndWait(false);
+					SleepMs(350);
+					auto stSheathed = CaptureState();
+					t.Check(stSheathed.weaponState == 0, pfx + ": expected sheathed ws=0");
+
+					DrawAndWait(true);
+					SleepMs(450);
+					auto stDrawn = CaptureState();
+					t.Check(stDrawn.weaponState == 3 && stDrawn.graph3P.mode == 1 &&
+					        stDrawn.rightForm == kIronWarhammer && stDrawn.leftForm == kIronGreatsword &&
+					        stDrawn.modState.leftTracked == kIronGreatsword,
+						pfx + ": expected drawn dual-2H restored with mode=1 and leftTracked=Greatsword");
+					t.CheckRenderedModels(stDrawn, pfx);
+					t.CheckCanSwing(pfx + " right", true);
+					t.CheckCanSwingLeftButton(pfx + " left");
 				}
 			} });
 
