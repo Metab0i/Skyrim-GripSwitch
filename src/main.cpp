@@ -123,6 +123,7 @@ namespace GripSwitch
 		void RestorePreservedLeftHand(RE::Actor* a_player, RE::FormID a_leftId);
 		thread_local bool g_inLeftEquip{ false };
 		std::atomic<std::uint64_t> g_allowTwoHandDrawUntilMs{ 0 };
+		std::atomic<std::uint64_t> g_backDrawSeq{ 0 };
 		std::atomic<std::uint64_t> g_pendingRevertSeq{ 0 };
 		std::atomic<std::uint64_t> g_autoRevertSeq{ 0 };
 		std::atomic<bool>       g_revertingTo2H{ false };
@@ -629,7 +630,7 @@ namespace GripSwitch
 			}
 			return false;
 		}
-		bool HasActiveEquipClip(RE::Actor* a_player)
+		bool HasExpectedLocomotionClips(RE::Actor* a_player, bool a_expectOneHand)
 		{
 			RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
 			if (!a_player || !a_player->GetAnimationGraphManager(mgr) || !mgr || mgr->graphs.empty()) {
@@ -650,7 +651,50 @@ namespace GripSwitch
 				for (auto& c : name) {
 					c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 				}
-				if (name.find("equip") != std::string::npos) {
+				if (a_expectOneHand) {
+					if (name.find("1hm_walk") != std::string::npos ||
+						name.find("1hm_run") != std::string::npos) {
+						return true;
+					}
+				} else {
+					if (name.find("2hm_walk") != std::string::npos ||
+						name.find("2hm_run") != std::string::npos ||
+						name.find("2hw_walk") != std::string::npos ||
+						name.find("2hw_run") != std::string::npos) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+		bool HasActiveEquipClip(RE::Actor* a_player, bool a_twoHandOnly = false)
+		{
+			RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+			if (!a_player || !a_player->GetAnimationGraphManager(mgr) || !mgr || mgr->graphs.empty()) {
+				return false;
+			}
+			auto* graph = mgr->graphs[0].get();
+			if (!graph || !graph->behaviorGraph || !graph->behaviorGraph->activeNodes) {
+				return false;
+			}
+			for (int i = 0; i < graph->behaviorGraph->activeNodes->size(); ++i) {
+				auto& ni = (*graph->behaviorGraph->activeNodes)[i];
+				auto* node = ni.nodeClone ? ni.nodeClone : ni.nodeTemplate;
+				auto* clip = skyrim_cast<RE::hkbClipGenerator*>(node);
+				if (!clip || !clip->animationName.c_str()) {
+					continue;
+				}
+				std::string name(clip->animationName.c_str());
+				for (auto& c : name) {
+					c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+				}
+				if (a_twoHandOnly) {
+					if (name.find("2hc_equip") != std::string::npos ||
+						name.find("2hw_equip") != std::string::npos ||
+						name.find("2hm_equip") != std::string::npos) {
+						return true;
+					}
+				} else if (name.find("equip") != std::string::npos) {
 					return true;
 				}
 			}
@@ -710,11 +754,19 @@ namespace GripSwitch
 					p->NotifyAnimationGraph(dirEvt);
 					Diag::Trace("loco-refresh: sent {} (mode={}, rem={})", dirEvt, desiredMode, retriesLeft);
 					if (retriesLeft > 0) {
-						AddDelayedTask(60, [step, retriesLeft] { (*step)(retriesLeft - 1); });
+						// Wait past the 0.15s GS_BlendTransition before re-checking clips
+						// so we do not fire MoveStop while the blend is still fading out.
+						AddDelayedTask(180, [step, retriesLeft] { (*step)(retriesLeft - 1); });
 					} else {
 						finish();
 					}
 				} else if (clipBad) {
+					if (!smBad && HasExpectedLocomotionClips(p, a_expectOneHand) && retriesLeft > 3) {
+						// Target locomotion clip is already active; old clip is just finishing
+						// its 0.15s fade-out. Let it finish instead of interrupting stride with MoveStop.
+						AddDelayedTask(120, [step, retriesLeft] { (*step)(retriesLeft - 1); });
+						return;
+					}
 					p->NotifyAnimationGraph(a_expectOneHand ? "GripSwitchTo1H" : "GripSwitchTo2H");
 					if (!a_expectOneHand) {
 						p->NotifyAnimationGraph("WeapOutLeftReplaceForceEquip");
@@ -2022,10 +2074,14 @@ namespace GripSwitch
 							auto* p = RE::PlayerCharacter::GetSingleton();
 							auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
 							if (!p || !w || p->GetEquippedObject(false) != w || !HasValidLeftHandItem(p, w)) {
+								g_deferredAutoGrip.store(false, std::memory_order_release);
+								++g_deferredAutoGripSeq;
+								g_armed.store(0, std::memory_order_release);
+								g_autoSwitched = false;
 								return;
 							}
 							if (p->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kDrawn ||
-							    !IsWeaponAttachedToHand(p, w) || HasActiveEquipClip(p)) {
+							    !IsWeaponAttachedToHand(p, w) || HasActiveEquipClip(p, true)) {
 								if (retryIdx < 15) {
 									AddDelayedTask(40, [tryApply, next = retryIdx + 1] { (*tryApply)(next); });
 								}
@@ -2033,7 +2089,7 @@ namespace GripSwitch
 							}
 							g_deferredAutoGrip.store(false, std::memory_order_release);
 							EnterOneHandedGrip(p, true);
-							ScheduleLocomotionRefresh(id, true, 40, true);
+							ScheduleLocomotionRefresh(id, true, 180, true);
 							Diag::Trace("auto-grip: applied deferred 1H for {:08X} '{}' on draw", id, w->GetName());
 							Notify("One-handed grip");
 						};
@@ -2042,14 +2098,19 @@ namespace GripSwitch
 					}
 					if (g_tracked == id && !Settings::Get().sheathOnHip &&
 						g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) != 0) {
-						g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
-						const auto oneHandInt = static_cast<std::int32_t>(OneHandAnimType(weap));
+						const auto bdSeq = ++g_backDrawSeq;
+						const auto syncSeq = g_autoRevertSeq.load(std::memory_order_acquire);
+						const auto tagStr = std::string(a_event->tag.c_str());
+						// Set mode=1 so newly entering GS_* locomotion/idle wrappers pick state 1,
+						// while keeping iRightHandType=2H until the 2H equip clip finishes blending
+						// out (prevents Weap_Equip_MSG from cutting into 1HM_Equip/Mac_Equip at t=0).
 						player->SetGraphVariableInt("iGripSwitchMode", 1);
-						player->SetGraphVariableInt("iRightHandType", oneHandInt);
-						player->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
-						Diag::Trace("back-draw: restored 1H graph vars ({}) at {}", oneHandInt, a_event->tag.c_str());
-						auto syncGrip = std::make_shared<std::function<void(int)>>();
-						*syncGrip = [id, syncGrip](int retriesLeft) {
+						auto restoreAfterEquip = std::make_shared<std::function<void(int)>>();
+						*restoreAfterEquip = [id, bdSeq, syncSeq, tagStr, restoreAfterEquip](int waitLeft) {
+							if (g_backDrawSeq.load(std::memory_order_acquire) != bdSeq ||
+								g_autoRevertSeq.load(std::memory_order_acquire) != syncSeq) {
+								return;
+							}
 							auto* p = RE::PlayerCharacter::GetSingleton();
 							auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
 							if (!p || !w || g_tracked != id || p->GetEquippedObject(false) != w) {
@@ -2058,21 +2119,48 @@ namespace GripSwitch
 							if (p->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kDrawn) {
 								return;
 							}
-							ReassertOneHandGraph(p, w, false);
-							if (!HasMismatchedGripStateMachine(p, 1)) {
+							if (HasActiveEquipClip(p, true) && waitLeft > 0) {
+								AddDelayedTask(20, [restoreAfterEquip, waitLeft] { (*restoreAfterEquip)(waitLeft - 1); });
 								return;
 							}
-							if (p->NotifyAnimationGraph("GripSwitchTo1H")) {
+							g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
+							const auto oneHandInt = static_cast<std::int32_t>(OneHandAnimType(w));
+							p->SetGraphVariableInt("iGripSwitchMode", 1);
+							p->SetGraphVariableInt("iRightHandType", oneHandInt);
+							p->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
+							Diag::Trace("back-draw: restored 1H graph vars ({}) after {} (waitRem={})",
+								oneHandInt, tagStr, waitLeft);
+							auto syncGrip = std::make_shared<std::function<void(int)>>();
+							*syncGrip = [id, syncSeq, syncGrip](int retriesLeft) {
+								if (g_autoRevertSeq.load(std::memory_order_acquire) != syncSeq) {
+									return;
+								}
+								auto* pl = RE::PlayerCharacter::GetSingleton();
+								auto* wp = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
+								if (!pl || !wp || g_tracked != id || pl->GetEquippedObject(false) != wp) {
+									return;
+								}
+								if (pl->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kDrawn) {
+									return;
+								}
+								ReassertOneHandGraph(pl, wp, false);
+								if (!HasMismatchedGripStateMachine(pl, 1)) {
+									ScheduleLocomotionRefresh(id, true, 180);
+									return;
+								}
+								pl->NotifyAnimationGraph("GripSwitchTo1H");
 								Diag::Trace("back-draw: synced GS_* state machine to 1H (rem={})", retriesLeft);
-								return;
-							}
-							if (retriesLeft > 0) {
-								AddDelayedTask(20, [syncGrip, retriesLeft] { (*syncGrip)(retriesLeft - 1); });
-							}
+								if (retriesLeft > 0) {
+									// Re-check past the 0.15s blend to catch wrappers activated mid-blend.
+									AddDelayedTask(200, [syncGrip, retriesLeft] { (*syncGrip)(retriesLeft - 1); });
+								}
+							};
+							(*syncGrip)(10);
 						};
-						AddDelayedTask(15, [syncGrip] { (*syncGrip)(25); });
+						SKSE::GetTaskInterface()->AddTask([restoreAfterEquip] { (*restoreAfterEquip)(18); });
 					}
-					else if (IsSwitchableTwoHand(weap)) {
+					else if (IsSwitchableTwoHand(weap) &&
+						g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) == 0) {
 						ScheduleLocomotionRefresh(id, g_tracked == id, 40);
 					}
 					return RE::BSEventNotifyControl::kContinue;
@@ -2090,9 +2178,9 @@ namespace GripSwitch
 						g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) == 0) {
 						const auto seq = ++g_rememberSeq;
 						AddDelayedTask(40, [id, seq] { TryReassertOnDraw(id, seq, 60); });
-					} else {
-						player->SetGraphVariableInt("iGripSwitchMode", 1);
 					}
+					// Back-draw window: keep iGripSwitchMode=0 consistent with rt/re=5/6 until
+					// WeapEquip_Out/WeapEquip_OutMoving so mid-draw GS_ wrappers never mismatch.
 				} else if (g_deferredAutoGrip.load(std::memory_order_acquire) && g_armed.load() == id && g_tracked == 0) {
 					const auto defSeq = g_deferredAutoGripSeq.load(std::memory_order_acquire);
 					AddDelayedTask(1500, [id, defSeq] {
@@ -2101,12 +2189,18 @@ namespace GripSwitch
 						    g_armed.load() == id && g_tracked == 0) {
 							auto* p = RE::PlayerCharacter::GetSingleton();
 							auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
-							if (p && w && p->GetEquippedObject(false) == w &&
-							    p->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn &&
-							    !HasActiveEquipClip(p) && HasValidLeftHandItem(p, w)) {
+							if (!p || !w || p->GetEquippedObject(false) != w || !HasValidLeftHandItem(p, w)) {
+								g_deferredAutoGrip.store(false, std::memory_order_release);
+								++g_deferredAutoGripSeq;
+								g_armed.store(0, std::memory_order_release);
+								g_autoSwitched = false;
+								return;
+							}
+							if (p->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn &&
+							    !HasActiveEquipClip(p, true)) {
 								g_deferredAutoGrip.store(false, std::memory_order_release);
 								EnterOneHandedGrip(p, true);
-								ScheduleLocomotionRefresh(id, true, 40, true);
+								ScheduleLocomotionRefresh(id, true, 180, true);
 								Diag::Trace("auto-grip: applied deferred 1H for {:08X} '{}' (post-draw fallback)", id, w->GetName());
 								Notify("One-handed grip");
 							}
@@ -2601,6 +2695,7 @@ namespace GripSwitch
 							? cached2H
 							: static_cast<std::int32_t>(weap->weaponData.animationType.get());
 						const auto weapId = weap->GetFormID();
+						++g_backDrawSeq;
 						g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 1500, std::memory_order_release);
 						player->SetGraphVariableInt("iGripSwitchMode", 0);
 						player->SetGraphVariableInt("iRightHandType", twoHand);

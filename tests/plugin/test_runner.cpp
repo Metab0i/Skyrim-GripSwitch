@@ -3918,6 +3918,230 @@ namespace GripSwitchTests
 					}
 				}
 			} });
+			suite.push_back({ "40_unsheathe_locomotion_no_tpose", [](TestContext& t) {
+				struct PoseFrame {
+					std::uint64_t tMs{ 0 };
+					int           ws{ 0 };
+					int           rt{ -1 }, re{ -1 }, lt{ -1 }, mode{ -1 }, iState{ -1 };
+					float         handDist{ 0.0f };
+					float         lStraight{ 0.0f }, rStraight{ 0.0f };
+					float         lDz{ 0.0f }, rDz{ 0.0f };
+					bool          anyUnbound{ false };
+					bool          emptyClips{ false };
+					std::string   clipsDetail;
+					std::string   gsDetail;
+				};
+				auto samplePose = []() -> PoseFrame {
+					return RunOnGameThread([]() -> PoseFrame {
+						PoseFrame pf;
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						if (!player) return pf;
+						pf.ws = static_cast<int>(player->AsActorState()->GetWeaponState());
+						RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+						if (player->GetAnimationGraphManager(mgr) && mgr && mgr->graphs.size() > 0 && mgr->graphs[0]) {
+							auto* g = mgr->graphs[0].get();
+							g->GetGraphVariableInt("iRightHandType", pf.rt);
+							g->GetGraphVariableInt("iRightHandEquipped", pf.re);
+							g->GetGraphVariableInt("iLeftHandType", pf.lt);
+							g->GetGraphVariableInt("iGripSwitchMode", pf.mode);
+							g->GetGraphVariableInt("iState", pf.iState);
+							if (g->behaviorGraph && g->behaviorGraph->activeNodes) {
+								int clipCount = 0;
+								for (int i = 0; i < g->behaviorGraph->activeNodes->size(); ++i) {
+									auto& ni = (*g->behaviorGraph->activeNodes)[i];
+									auto* node = ni.nodeClone ? ni.nodeClone : ni.nodeTemplate;
+									if (!node) continue;
+									if (auto* clip = skyrim_cast<RE::hkbClipGenerator*>(node)) {
+										++clipCount;
+										const bool unbound = (!clip->binding || clip->userData == 8);
+										if (unbound) pf.anyUnbound = true;
+										if (!pf.clipsDetail.empty()) pf.clipsDetail += ", ";
+										const char* nm = clip->animationName.c_str() ? clip->animationName.c_str() : "";
+										pf.clipsDetail += std::string(nm) +
+											"[ud=" + std::to_string(clip->userData) +
+											",b=" + (clip->binding ? "1" : "0") +
+											",t=" + std::to_string(static_cast<int>(clip->localTime * 1000)) + "]";
+									} else if (auto* sm = skyrim_cast<RE::hkbStateMachine*>(node)) {
+										if (sm->isActive && sm->name.c_str() && std::strstr(sm->name.c_str(), "GS_")) {
+											if (!pf.gsDetail.empty()) pf.gsDetail += ", ";
+											pf.gsDetail += std::string(sm->name.c_str()) + "=" + std::to_string(sm->currentStateID);
+										}
+									}
+								}
+								pf.emptyClips = (clipCount == 0);
+							}
+						}
+						if (auto* root = player->Get3D(false)) {
+							auto getPos = [&](const char* nm, RE::NiPoint3& out) -> bool {
+								if (auto* o = root->GetObjectByName(nm)) {
+									out = o->world.translate;
+									return true;
+								}
+								return false;
+							};
+							RE::NiPoint3 lu, lf, lh, ru, rf, rh;
+							if (getPos("NPC L UpperArm [LUar]", lu) && getPos("NPC L Forearm [Llar]", lf) &&
+							    getPos("NPC L Hand [LHnd]", lh) && getPos("NPC R UpperArm [RUar]", ru) &&
+							    getPos("NPC R Forearm [Rlar]", rf) && getPos("NPC R Hand [RHnd]", rh)) {
+								pf.handDist = (lh - rh).Length();
+								pf.lDz = lh.z - lu.z;
+								pf.rDz = rh.z - ru.z;
+								auto dotNorm = [](RE::NiPoint3 a, RE::NiPoint3 b) -> float {
+									const float la = a.Length(), lb = b.Length();
+									if (la < 1e-4f || lb < 1e-4f) return 0.0f;
+									return (a.x * b.x + a.y * b.y + a.z * b.z) / (la * lb);
+								};
+								pf.lStraight = dotNorm(lf - lu, lh - lf);
+								pf.rStraight = dotNorm(rf - ru, rh - rf);
+							}
+						}
+						return pf;
+					});
+				};
+
+				auto ensureTwo = [](RE::FormID a_id) {
+					RunOnGameThread([a_id] {
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(a_id);
+						if (player && obj) {
+							auto counts = player->GetInventoryCounts([obj](RE::TESBoundObject& a_item) { return &a_item == obj; });
+							const int have = counts.contains(obj) ? counts[obj] : 0;
+							if (have < 2) player->AddObjectToContainer(obj, nullptr, 2 - have, nullptr);
+						}
+					});
+					SleepMs(100);
+				};
+				auto simMenuClick = [](std::uint8_t a_hand) {
+					RunOnGameThread([a_hand] {
+						std::uint8_t h = a_hand;
+						if (auto* msg = SKSE::GetMessagingInterface()) {
+							msg->Dispatch(GripSwitchIPC::kSimMenuClick, &h, sizeof(h), GripSwitchIPC::kPluginName);
+						}
+					});
+				};
+				auto setInvMenu = [](bool a_open) {
+					RunOnGameThread([a_open] {
+						if (auto* q = RE::UIMessageQueue::GetSingleton()) {
+							q->AddMessage(RE::InventoryMenu::MENU_NAME,
+								a_open ? RE::UI_MESSAGE_TYPE::kShow : RE::UI_MESSAGE_TYPE::kHide, nullptr);
+						}
+					});
+					SleepMs(150);
+				};
+				auto equipSecondSame = [&](RE::FormID a_id) {
+					setInvMenu(true);
+					simMenuClick(1);
+					RunOnGameThread([a_id] {
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(a_id);
+						if (player && obj) {
+							RE::ActorEquipManager::GetSingleton()->UnequipObject(
+								player, obj, nullptr, 1, nullptr, false, false, false, false, nullptr);
+						}
+					});
+					SleepMs(150);
+					setInvMenu(false);
+					SleepMs(400);
+				};
+
+				auto probeRunningUnsheathe = [&](const std::string& a_label, bool a_expectBackDraw = true) {
+					DrawAndWait(false);
+					SleepMs(300);
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(250);
+					const auto t0 = NowMs();
+					DrawWeapon(true);
+					int tposeFrames = 0;
+					int emptyClipFrames = 0;
+					int unboundFrames = 0;
+					int hipEquipCutInFrames = 0;
+					int runningIdleFreezeFrames = 0;
+					float maxHandDist = 0.0f;
+					for (int i = 0; i < 88; ++i) {  // 88 * 25ms = 2200ms
+						SleepMs(25);
+						auto pf = samplePose();
+						pf.tMs = NowMs() - t0;
+						if (pf.handDist > maxHandDist) maxHandDist = pf.handDist;
+						const bool isTPose = pf.handDist > 90.0f && pf.lStraight > 0.85f && pf.rStraight > 0.85f &&
+						                     std::fabs(pf.lDz) < 25.0f && std::fabs(pf.rDz) < 25.0f;
+						const auto lowerClips = ToLower(pf.clipsDetail);
+						const bool hipEquipCutIn = a_expectBackDraw &&
+							(lowerClips.find("1hm_equip") != std::string::npos ||
+							 lowerClips.find("mac_equip") != std::string::npos ||
+							 lowerClips.find("axe_equip") != std::string::npos ||
+							 lowerClips.find("dag_equip") != std::string::npos);
+						const bool runningIdleFreeze = (pf.tMs > 1200) &&
+							(lowerClips.find("dw1hm1hmidle") != std::string::npos ||
+							 (pf.lStraight > 0.90f && pf.rStraight > 0.90f && pf.lDz < -34.0f && pf.rDz < -34.0f));
+						if (isTPose) ++tposeFrames;
+						if (pf.emptyClips) ++emptyClipFrames;
+						if (pf.anyUnbound) ++unboundFrames;
+						if (hipEquipCutIn) ++hipEquipCutInFrames;
+						if (runningIdleFreeze) ++runningIdleFreezeFrames;
+						if (isTPose || pf.emptyClips || pf.anyUnbound || hipEquipCutIn || runningIdleFreeze || (i % 4 == 0)) {
+							SKSE::log::info("[TPOSE-PROBE] {} +{}ms ws={} rt={} re={} lt={} m={} iSt={} dist={:.1f} str=({:.2f},{:.2f}) dz=({:.1f},{:.1f}) tpose={} unb={} cut={} idle={} gs=[{}] clips=[{}]",
+								a_label, pf.tMs, pf.ws, pf.rt, pf.re, pf.lt, pf.mode, pf.iState,
+								pf.handDist, pf.lStraight, pf.rStraight, pf.lDz, pf.rDz,
+								isTPose ? 1 : 0, pf.anyUnbound ? 1 : 0, hipEquipCutIn ? 1 : 0, runningIdleFreeze ? 1 : 0,
+								pf.gsDetail, pf.clipsDetail);
+						}
+					}
+					auto stEnd = CaptureState();
+					SetMoveVec(0.0f, 0.0f, true);
+					SleepMs(200);
+					SKSE::log::info("[TPOSE-SUMMARY] {}: maxDist={:.1f} tpose={} empty={} unb={} hipCutIn={} idleFreeze={} endClips={}",
+						a_label, maxHandDist, tposeFrames, emptyClipFrames, unboundFrames,
+						hipEquipCutInFrames, runningIdleFreezeFrames, stEnd.graph3P.clips.size());
+					t.Check(tposeFrames == 0,
+						a_label + ": T-pose detected during running unsheathe (" + std::to_string(tposeFrames) + " frames)");
+					t.Check(emptyClipFrames == 0,
+						a_label + ": empty active clips during running unsheathe (" + std::to_string(emptyClipFrames) + " frames)");
+					t.Check(hipEquipCutInFrames == 0,
+						a_label + ": 1H hip-equip clip cut in during 2H back-draw (" + std::to_string(hipEquipCutInFrames) + " frames)");
+					t.Check(runningIdleFreezeFrames == 0,
+						a_label + ": standing idle / straight-arm A-pose freeze during running unsheathe (" + std::to_string(runningIdleFreezeFrames) + " frames)");
+				};
+
+				ensureTwo(kIronGreatsword);
+				ensureTwo(kIronWarhammer);
+
+				// 1. Baseline: vanilla 2H Iron Greatsword
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				DrawAndWait(true);
+				SleepMs(200);
+				probeRunningUnsheathe("baseline_2H_GS");
+
+				// 2. 1x Iron Greatsword (1H) + Iron Dagger
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				DrawAndWait(true);
+				SleepMs(200);
+				EquipItemAndWait(kIronDagger, kLeftHandSlot);
+				SleepMs(300);
+				probeRunningUnsheathe("1H_GS_plus_Dagger");
+
+				// 3. 2x Iron Greatsword (sheathed deferred auto-grip + 2 cycles running unsheathe)
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				SleepMs(150);
+				equipSecondSame(kIronGreatsword);
+				probeRunningUnsheathe("2xGS_deferred_draw");
+				probeRunningUnsheathe("2xGS_cycle1");
+				probeRunningUnsheathe("2xGS_cycle2");
+
+				// 4. 2x Iron Warhammer
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				DrawAndWait(true);
+				SleepMs(200);
+				equipSecondSame(kIronWarhammer);
+				probeRunningUnsheathe("2xWH_cycle1");
+			} });
 
 
 			return suite;
@@ -4028,7 +4252,8 @@ namespace GripSwitchTests
 				if (tc.name == "15_movement_walk_run_erratic" ||
 					tc.name == "24_locomotion_transitions_static_and_bound" ||
 					tc.name == "32_locomotion_torch_equip_and_re_equip_2h" ||
-					tc.name == "36_bound_2h_running_equip_left_2h") {
+					tc.name == "36_bound_2h_running_equip_left_2h" ||
+					tc.name == "40_unsheathe_locomotion_no_tpose") {
 					continue;
 				}
 				runnable.push_back({ tc.name + "_moving", tc.fn, true, false });
