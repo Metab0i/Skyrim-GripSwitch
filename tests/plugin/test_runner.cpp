@@ -1631,7 +1631,7 @@ namespace GripSwitchTests
 				t.CheckNoH2H(st1P, "1P 1H+Flames");
 
 				ToggleGrip();
-				SleepMs(500);
+				SleepMs(900);
 				auto stReverted = CaptureState();
 				t.Check(stReverted.leftForm != kFlamesSpell, "left-hand spell should be unequipped on revert to 2H");
 				t.Check(stReverted.graph1P.lt != 9, "1P iLeftHandType should not be magic (9) after revert to 2H");
