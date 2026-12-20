@@ -38,6 +38,7 @@ namespace GripSwitchTests
 		constexpr RE::FormID kHealingSpell = 0x00012FCC;   // Healing
 		constexpr RE::FormID kBoundBattleaxeSpell = 0x000211EC;
 		constexpr RE::FormID kBoundSwordSpell = 0x000211EB;
+		constexpr RE::FormID kBoundBattleaxe = 0x00058F5E;
 
 		struct RunConfig
 		{
@@ -3253,6 +3254,85 @@ namespace GripSwitchTests
 					t.CheckRenderedModels(st, "Spell+2H(L)");
 					t.CheckCanCastSpell("Spell+2H(L) right flames", false);
 					t.CheckCanSwingLeftButton("Spell+2H(L) left 2H");
+					// Verify unbound left-hand standing/directional power attack plays at scaled 2H speed (not hardcoded 1.0x)
+					{
+						for (int w = 0; w < 30; ++w) {
+							bool idle = true;
+							RunOnGameThread([&] {
+								auto* p = RE::PlayerCharacter::GetSingleton();
+								idle = !p || p->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone;
+							});
+							if (idle) break;
+							SleepMs(50);
+						}
+						const auto mark = EventMark();
+						auto sendLeft = [](float a_val, float a_held) {
+							RunOnGameThread([a_val, a_held] {
+								auto* pc = RE::PlayerControls::GetSingleton();
+								auto* abh = pc ? pc->attackBlockHandler : nullptr;
+								auto* ue = RE::UserEvents::GetSingleton();
+								if (!abh || !ue) return;
+								if (auto* ev = RE::ButtonEvent::Create(
+										RE::INPUT_DEVICE::kMouse, ue->leftAttack, 1, a_val, a_held)) {
+									if (abh->CanProcess(ev)) {
+										abh->UpdateHeldStateActive(ev);
+										abh->ProcessButton(ev, &pc->data);
+									}
+									delete ev;
+								}
+							});
+						};
+						sendLeft(1.0f, 0.0f);
+						SleepMs(120);
+						sendLeft(1.0f, 0.12f);
+						SleepMs(150);
+						sendLeft(1.0f, 0.27f);
+						SleepMs(130);
+						sendLeft(1.0f, 0.40f);
+						SleepMs(60);
+						sendLeft(0.0f, 0.46f);
+
+						float sampledPowerClipSpeed = 0.0f;
+						std::string sampledPowerClipName;
+						bool sawPowerStop = false;
+						const auto deadline = NowMs() + 4500;
+						while (NowMs() < deadline) {
+							SleepMs(30);
+							RunOnGameThread([&] {
+								auto* p = RE::PlayerCharacter::GetSingleton();
+								if (!p) return;
+								RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+								if (!p->GetAnimationGraphManager(mgr) || !mgr) return;
+								const auto idx = mgr->GetRuntimeData().activeGraph;
+								if (idx >= mgr->graphs.size() || !mgr->graphs[idx]) return;
+								auto* bg = mgr->graphs[idx]->behaviorGraph;
+								if (!bg || !bg->activeNodes) return;
+								for (auto& ni : *bg->activeNodes) {
+									auto* node = ni.nodeClone;
+									if (!node) continue;
+									auto* clip = skyrim_cast<RE::hkbClipGenerator*>(node);
+									if (!clip || !clip->animationName.c_str()) continue;
+									std::string an = clip->animationName.c_str();
+									if (an.find("AttackPower") != std::string::npos ||
+										an.find("BlockBashPower") != std::string::npos) {
+										sampledPowerClipSpeed = clip->playbackSpeed;
+										sampledPowerClipName = an;
+									}
+								}
+							});
+							auto evs = GetEventsSnapshot();
+							for (std::size_t i = mark; i < evs.size(); ++i) {
+								if (evs[i].tag == "PowerAttackStop" || evs[i].tag == "attackStop") {
+									sawPowerStop = true;
+								}
+							}
+							if (sawPowerStop && sampledPowerClipSpeed > 0.0f) break;
+						}
+						t.Check(sawPowerStop, "Spell+2H(L) left power attack: expected PowerAttackStop/attackStop");
+						t.Check(sampledPowerClipSpeed > 0.0f && sampledPowerClipSpeed < 0.75f,
+							"Spell+2H(L) left power attack: expected scaled 2H playbackSpeed < 0.75, got " +
+							std::to_string(sampledPowerClipSpeed) + " on clip '" + sampledPowerClipName + "'");
+					}
 				}
 			} });
 
@@ -3363,6 +3443,56 @@ namespace GripSwitchTests
 				t.CheckCanBlock("Dual2H manual G toggle block");
 			} });
 
+			suite.push_back({ "36_bound_2h_running_equip_left_2h", [](TestContext& t) {
+				// Summon Bound Battleaxe (2H), run continuously, equip 2H Warhammer in left hand ->
+				// auto-grip must switch to 1H locomotion promptly with no lingering 2H run clip.
+				ResetPlayerClean();
+				SetSettings(false, true, false);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(300);
+
+				auto stInit = CaptureState();
+				t.Check(stInit.rightForm == kBoundBattleaxe && stInit.graph3P.mode == 0,
+					"Bound2H+RunLH2H init: expected Bound Battleaxe in 2H mode");
+
+				for (int cycle = 0; cycle < 2; ++cycle) {
+					const std::string pfx = "Bound2H+RunLH2H cycle " + std::to_string(cycle + 1);
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(250);
+					EquipItem(kIronWarhammer, kLeftHandSlot);
+					SleepMs(600);
+					auto stRun = CaptureState();
+					SetMoveVec(0.0f, 0.0f, true);
+
+					t.Check(stRun.rightForm == kBoundBattleaxe && stRun.leftForm == kIronWarhammer,
+						pfx + ": expected Bound Battleaxe (R) + Iron Warhammer (L)");
+					t.Check(stRun.graph3P.rt == 3 && stRun.graph3P.lt == 4 && stRun.graph3P.mode == 1,
+						pfx + ": expected rt=3, lt=4, mode=1, got rt=" + std::to_string(stRun.graph3P.rt) +
+						" lt=" + std::to_string(stRun.graph3P.lt) + " mode=" + std::to_string(stRun.graph3P.mode));
+					t.Check(stRun.speed > 40.0f,
+						pfx + ": expected running Speed>40, got " + std::to_string(stRun.speed));
+					t.Check(!ClipsContainAny(stRun.graph3P.clips, { "2hm_", "2hw_", "2hc_" }),
+						pfx + ": 2H locomotion/hold clip still active while running after equipping left-hand 2H");
+					t.CheckNoH2H(stRun, pfx);
+					t.CheckRenderedModels(stRun, pfx);
+
+					t.CheckCanSwing(pfx + " right bound", true);
+					t.CheckCanSwingLeftButton(pfx + " left warhammer");
+
+					// Unequip left Warhammer while running -> auto-revert back to 2H
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(200);
+					UnequipItem(kIronWarhammer, kLeftHandSlot);
+					SleepMs(650);
+					auto stRev = CaptureState();
+					SetMoveVec(0.0f, 0.0f, true);
+					t.Check(stRev.rightForm == kBoundBattleaxe && stRev.leftForm == kBoundBattleaxe && stRev.graph3P.mode == 0,
+						pfx + " revert: expected Bound Battleaxe back in 2H mode");
+					t.Check(!ClipsContainAny(stRev.graph3P.clips, { "1hm_walk", "1hm_run" }),
+						pfx + " revert: 1H locomotion clip still active while running after auto-revert to 2H");
+				}
+			} });
+
 
 			return suite;
 		}
@@ -3471,7 +3601,8 @@ namespace GripSwitchTests
 			for (const auto& tc : baseSuite) {
 				if (tc.name == "15_movement_walk_run_erratic" ||
 					tc.name == "24_locomotion_transitions_static_and_bound" ||
-					tc.name == "32_locomotion_torch_equip_and_re_equip_2h") {
+					tc.name == "32_locomotion_torch_equip_and_re_equip_2h" ||
+					tc.name == "36_bound_2h_running_equip_left_2h") {
 					continue;
 				}
 				runnable.push_back({ tc.name + "_moving", tc.fn, true, false });

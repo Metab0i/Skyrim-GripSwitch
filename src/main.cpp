@@ -589,70 +589,107 @@ namespace GripSwitch
 		void ScheduleLocomotionRefresh(RE::FormID a_weapId, bool a_expectOneHand, int a_delayMs = 50)
 		{
 			static std::atomic<std::uint64_t> locoRefreshSeq{ 0 };
+			static std::atomic<bool>          locoRefreshActive{ false };
+			static std::atomic<RE::FormID>    locoRefreshWeap{ 0 };
+			static std::atomic<bool>          locoRefreshExpect1H{ false };
+
+			if (locoRefreshActive.load(std::memory_order_acquire) &&
+				locoRefreshWeap.load(std::memory_order_acquire) == a_weapId &&
+				locoRefreshExpect1H.load(std::memory_order_acquire) == a_expectOneHand) {
+				return;
+			}
 			const auto seq = ++locoRefreshSeq;
+			locoRefreshWeap.store(a_weapId, std::memory_order_release);
+			locoRefreshExpect1H.store(a_expectOneHand, std::memory_order_release);
+			locoRefreshActive.store(true, std::memory_order_release);
+
+			auto finish = [seq]() {
+				if (locoRefreshSeq.load(std::memory_order_acquire) == seq) {
+					locoRefreshActive.store(false, std::memory_order_release);
+				}
+			};
 			auto step = std::make_shared<std::function<void(int)>>();
-			*step = [a_weapId, a_expectOneHand, seq, step](int retriesLeft) {
+			*step = [a_weapId, a_expectOneHand, seq, step, finish](int retriesLeft) {
 				if (locoRefreshSeq.load(std::memory_order_acquire) != seq) {
 					return;
 				}
 				auto* p = RE::PlayerCharacter::GetSingleton();
 				auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_weapId);
 				if (!p || !w || p->GetEquippedObject(false) != w) {
+					finish();
 					return;
 				}
 				if (a_expectOneHand ? (g_tracked != a_weapId) : (g_tracked != 0)) {
+					finish();
 					return;
 				}
-				if (p->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kDrawn) {
+				const auto ws = p->AsActorState()->GetWeaponState();
+				if (ws != RE::WEAPON_STATE::kDrawn && ws != RE::WEAPON_STATE::kDrawing) {
+					finish();
 					return;
 				}
 				if (a_expectOneHand && g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) != 0) {
+					finish();
 					return;
 				}
 				float speed = 0.0f;
 				p->GetGraphVariableFloat("Speed", speed);
 				if (speed <= 20.0f) {
+					finish();
 					return;
 				}
 				const std::int32_t desiredMode = a_expectOneHand ? 1 : 0;
 				const bool smBad = HasMismatchedGripStateMachine(p, desiredMode);
 				const bool clipBad = HasMismatchedLocomotionClips(p, a_expectOneHand);
 				if (!smBad && !clipBad) {
+					finish();
 					return;
 				}
 				if (a_expectOneHand) {
 					ReassertOneHandGraph(p, w, false);
 				}
-				if (smBad) {
+				if (smBad && !(clipBad && retriesLeft <= 6)) {
 					p->NotifyAnimationGraph("GripSwitchEvent");
 					Diag::Trace("loco-refresh: sent GripSwitchEvent (mode={}, rem={})", desiredMode, retriesLeft);
 					if (retriesLeft > 0) {
-						AddDelayedTask(60, [step, retriesLeft] { (*step)(retriesLeft - 1); });
+						AddDelayedTask(30, [step, retriesLeft] { (*step)(retriesLeft - 1); });
+					} else {
+						finish();
 					}
 				} else if (clipBad) {
+					if (smBad) {
+						p->NotifyAnimationGraph("GripSwitchEvent");
+					}
 					g_suppressMoveStartUntilMs.store(::GetTickCount64() + 220, std::memory_order_release);
 					p->NotifyAnimationGraph("MoveStop");
 					Diag::Trace("loco-refresh: MoveStop + 220ms MoveStart hold for {:08X} (expect1H={}, rem={})",
 						a_weapId, a_expectOneHand, retriesLeft);
-					AddDelayedTask(220, [a_weapId, a_expectOneHand, seq, step, retriesLeft] {
+					AddDelayedTask(220, [a_weapId, a_expectOneHand, seq, step, finish, retriesLeft] {
 						g_suppressMoveStartUntilMs.store(0, std::memory_order_release);
 						auto* pl = RE::PlayerCharacter::GetSingleton();
 						auto* wp = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_weapId);
 						if (!pl || !wp || pl->GetEquippedObject(false) != wp) {
+							finish();
 							return;
 						}
 						if (a_expectOneHand ? (g_tracked != a_weapId) : (g_tracked != 0)) {
+							finish();
 							return;
 						}
 						float sp = 0.0f;
 						pl->GetGraphVariableFloat("Speed", sp);
-						if (sp > 20.0f && pl->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn) {
+						const auto wsResume = pl->AsActorState()->GetWeaponState();
+						if (sp > 20.0f && (wsResume == RE::WEAPON_STATE::kDrawn || wsResume == RE::WEAPON_STATE::kDrawing)) {
 							pl->NotifyAnimationGraph("MoveStart");
 						}
 						if (retriesLeft > 1 && locoRefreshSeq.load(std::memory_order_acquire) == seq) {
 							AddDelayedTask(120, [step, retriesLeft] { (*step)(retriesLeft - 2); });
+						} else {
+							finish();
 						}
 					});
+				} else {
+					finish();
 				}
 			};
 			AddDelayedTask(a_delayMs, [step] { (*step)(8); });
@@ -839,6 +876,7 @@ namespace GripSwitch
 				MoveSheathedWeaponNode(player, weap, false);
 				if (!sheathed) {
 					player->NotifyAnimationGraph("GripSwitchEvent");
+					ScheduleLocomotionRefresh(id, false, 40);
 				}
 				Diag::Trace("grip off: {:08X} restored to 2H (type={}), mode=0 ({})", id, twoHand, a_reason);
 				Notify("Two-handed stance restored");
@@ -1435,6 +1473,9 @@ namespace GripSwitch
 						if (sheathed && !rightWeap->IsBound()) {
 							ScheduleSheathToHip(rightWeap->GetFormID(), 0);
 						}
+						else if (!sheathed) {
+							ScheduleLocomotionRefresh(rightWeap->GetFormID(), true, 40);
+						}
 						Diag::Trace("auto-grip: switched {:08X} '{}' to 1H for left-hand '{}'",
 							rightWeap->GetFormID(), rightWeap->GetName(), a_object->GetName());
 						Notify("One-handed grip");
@@ -1883,6 +1924,9 @@ namespace GripSwitch
 						if (sheathed && !rightWeap->IsBound()) {
 							ScheduleSheathToHip(rightWeap->GetFormID(), 0);
 						}
+						else if (!sheathed) {
+							ScheduleLocomotionRefresh(rightWeap->GetFormID(), true, 40);
+						}
 						protectTracked = rightWeap;
 						Diag::Trace("auto-grip: switched {:08X} '{}' to 1H for left-hand spell '{}'",
 							rightWeap->GetFormID(), rightWeap->GetName(), a_spell->GetName());
@@ -2053,6 +2097,104 @@ namespace GripSwitch
 				SKSE::log::info("hooked PlayerCharacter::ActorValueOwner::GetActorValue (player-only swing speed)");
 			}
 		}
+		using ClipActivateFn = void (*)(RE::hkbClipGenerator*, const RE::hkbContext&);
+		ClipActivateFn g_clipActivate{};
+
+		bool ContainsCaseInsensitive(const char* a_haystack, const char* a_needle)
+		{
+			if (!a_haystack || !a_needle || !*a_needle) return false;
+			for (const char* h = a_haystack; *h; ++h) {
+				const char* p = h;
+				const char* q = a_needle;
+				while (*p && *q && std::tolower(static_cast<unsigned char>(*p)) == std::tolower(static_cast<unsigned char>(*q))) {
+					++p;
+					++q;
+				}
+				if (!*q) return true;
+			}
+			return false;
+		}
+
+		void OnClipGeneratorActivate(RE::hkbClipGenerator* a_this, const RE::hkbContext& a_context)
+		{
+			// Vanilla 1hm_behavior.hkx leaves variableBindingSet == null on several directional/standing
+			// left-hand, dual-wield, and 1H power-attack clips (DW_AttackPowerBack/Left/Right,
+			// DW1HM1HMBlockBashPower, 1HMLeftHand_AttackPower*, 1HM_AttackPower* intro/outro/sprint).
+			// Those clips ignore weaponSpeedMult / leftWeaponSpeedMult and play at hardcoded 1.0x.
+			// Scale playbackSpeed on the player's cloned clip instances to match the active 2H grip speed,
+			// and restore 1.0f when no 2H grip is active in that hand.
+			if (a_this && !a_this->variableBindingSet.get() && a_context.character) {
+				const char* anim = a_this->animationName.c_str();
+				if (anim && *anim) {
+					const bool isLeftPower =
+						ContainsCaseInsensitive(anim, "DW_AttackPower") ||
+						ContainsCaseInsensitive(anim, "DW1HM1HMBlockBashPower") ||
+						ContainsCaseInsensitive(anim, "1HMLeftHand_AttackPower") ||
+						ContainsCaseInsensitive(anim, "AttackPowerLeftHand");
+					const bool isRightPower = !isLeftPower && (
+						ContainsCaseInsensitive(anim, "1HM_AttackPower") ||
+						ContainsCaseInsensitive(anim, "1HM_SneakAttackPower"));
+
+					if (isLeftPower || isRightPower) {
+						if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+							RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+							if (player->GetAnimationGraphManager(mgr) && mgr) {
+								RE::BShkbAnimationGraph* matchedGraph = nullptr;
+								for (auto& g : mgr->graphs) {
+									if (g && &g->characterInstance == a_context.character) {
+										matchedGraph = g.get();
+										break;
+									}
+								}
+								if (matchedGraph) {
+									if (isLeftPower) {
+										const float leftScale = g_leftSwingSpeedScale.load(std::memory_order_acquire);
+										if (leftScale != 1.0f) {
+											float spd = 0.0f;
+											static const RE::BSFixedString kLeftSpeedVar("leftWeaponSpeedMult");
+											matchedGraph->GetGraphVariableFloat(kLeftSpeedVar, spd);
+											if (spd <= 0.05f) {
+												spd = leftScale;
+											}
+											a_this->playbackSpeed = std::clamp(spd, 0.25f, 2.0f);
+											Diag::Trace("clip speed '{}': left-2H playbackSpeed={:.3f}", anim, a_this->playbackSpeed);
+										} else if (a_this->playbackSpeed != 1.0f) {
+											a_this->playbackSpeed = 1.0f;
+										}
+									} else {
+										const float rightScale = g_swingSpeedScale.load(std::memory_order_acquire);
+										if (rightScale != 1.0f) {
+											float spd = 0.0f;
+											static const RE::BSFixedString kRightSpeedVar("weaponSpeedMult");
+											matchedGraph->GetGraphVariableFloat(kRightSpeedVar, spd);
+											if (spd <= 0.05f) {
+												spd = rightScale;
+											}
+											a_this->playbackSpeed = std::clamp(spd, 0.25f, 2.0f);
+											Diag::Trace("clip speed '{}': right-2H playbackSpeed={:.3f}", anim, a_this->playbackSpeed);
+										} else if (a_this->playbackSpeed != 1.0f) {
+											a_this->playbackSpeed = 1.0f;
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			g_clipActivate(a_this, a_context);
+		}
+
+		void InstallClipSpeedHook()
+		{
+			REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_hkbClipGenerator[0] };
+			g_clipActivate = reinterpret_cast<ClipActivateFn>(
+				vtbl.write_vfunc(0x04, reinterpret_cast<std::uintptr_t>(OnClipGeneratorActivate)));
+			if (g_clipActivate) {
+				SKSE::log::info("hooked hkbClipGenerator::Activate (unbound power-attack swing speed)");
+			}
+		}
+
 		using AttackBlockProcessButtonFn = void (*)(RE::AttackBlockHandler*, RE::ButtonEvent*, RE::PlayerControlsData*);
 		AttackBlockProcessButtonFn g_attackBlockProcessButton{};
 
@@ -2264,6 +2406,7 @@ namespace GripSwitch
 			InstallPlayerAVHook();
 			InstallAttackBlockHook();
 			InstallPlayerNotifyAnimGraphHook();
+			InstallClipSpeedHook();
 			return g_boundProcessEvent != nullptr;
 		}
 
