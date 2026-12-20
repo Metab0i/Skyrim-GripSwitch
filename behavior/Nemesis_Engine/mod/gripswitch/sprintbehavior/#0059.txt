@@ -140,7 +140,7 @@
 <!-- CLOSE -->
 			</hkparam>
 			<hkparam name="characterPropertyInfos" numelements="0"></hkparam>
-			<hkparam name="eventInfos" numelements="26">
+			<hkparam name="eventInfos" numelements="28">
 				<hkobject>
 					<hkparam name="flags">FLAG_SYNC_POINT</hkparam>
 				</hkobject>
@@ -220,6 +220,9 @@
 					<hkparam name="flags">0</hkparam>
 				</hkobject>
 <!-- MOD_CODE ~gripswitch~ OPEN -->
+				<hkobject>
+					<hkparam name="flags">0</hkparam>
+				</hkobject>
 				<hkobject>
 					<hkparam name="flags">0</hkparam>
 				</hkobject>

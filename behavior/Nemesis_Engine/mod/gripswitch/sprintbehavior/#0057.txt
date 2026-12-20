@@ -1,5 +1,5 @@
 		<hkobject name="#0057" class="hkbBehaviorGraphStringData" signature="0xc713064e">
-			<hkparam name="eventNames" numelements="26">
+			<hkparam name="eventNames" numelements="28">
 				<hkcstring>FootLeft</hkcstring>
 				<hkcstring>FootRight</hkcstring>
 				<hkcstring>SneakStop</hkcstring>
@@ -27,7 +27,8 @@
 				<hkcstring>00NextClip</hkcstring>
 				<hkcstring>EndAnimatedCamera</hkcstring>
 <!-- MOD_CODE ~gripswitch~ OPEN -->
-				<hkcstring>GripSwitchEvent</hkcstring>
+				<hkcstring>GripSwitchTo1H</hkcstring>
+				<hkcstring>GripSwitchTo2H</hkcstring>
 <!-- CLOSE -->
 			</hkparam>
 			<hkparam name="attributeNames" numelements="0"></hkparam>

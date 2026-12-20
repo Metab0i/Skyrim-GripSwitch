@@ -5,12 +5,15 @@ cached_behaviors via hkxcmd) and emits Nemesis_Engine/mod/gripswitch/.
 
 Each patched graph declares:
   - INT32 variable `iGripSwitchMode` (0 = 2H vanilla, 1 = 2H held in 1H right hand)
-  - Event `GripSwitchEvent` (smoothly transitions active idle/locomotion state machines)
+  - Events `GripSwitchTo1H` / `GripSwitchTo2H` (absolute, smoothly transition
+    active idle/locomotion state machines; sending the wrong-direction event
+    is a no-op, so double-sends and stray senders cannot toggle a settled
+    wrapper back)
 
 Every 2H-specific ManualSelectorGenerator slot (indices 5=2HM, 6=2HW) and
 2H-specific StateMachineStateInfo is wrapped in a 2-state hkbStateMachine
 whose startStateId is bound to `iGripSwitchMode` (state 0 = 2H, state 1 = 1H)
-with a 0.15s smooth blend transition on `GripSwitchEvent`.
+with a 0.15s smooth blend transition on the directional events.
 """
 
 from __future__ import annotations
@@ -22,7 +25,8 @@ from pathlib import Path
 
 MOD_CODE = "gripswitch"
 VAR_NAME = "iGripSwitchMode"
-EVENT_NAME = "GripSwitchEvent"
+EVENT_TO_1H = "GripSwitchTo1H"
+EVENT_TO_2H = "GripSwitchTo2H"
 
 STATE_PAIRS: dict[str, list[tuple[str, str]]] = {
     "0_master": [
@@ -152,7 +156,7 @@ def make_blend_effect(obj_id: str) -> str:
     )
 
 
-def make_transition_array(obj_id: str, blend_id: str, to_state_id: int) -> str:
+def make_transition_array(obj_id: str, blend_id: str, to_state_id: int, event_name: str) -> str:
     return (
         f'\t\t<hkobject name="{obj_id}" class="hkbStateMachineTransitionInfoArray" signature="0xe397b11e">\n'
         f'\t\t\t<hkparam name="transitions" numelements="1">\n'
@@ -175,7 +179,7 @@ def make_transition_array(obj_id: str, blend_id: str, to_state_id: int) -> str:
         f'\t\t\t\t\t</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="transition">{blend_id}</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="condition">null</hkparam>\n'
-        f'\t\t\t\t\t<hkparam name="eventId">$eventID[{EVENT_NAME}]$</hkparam>\n'
+        f'\t\t\t\t\t<hkparam name="eventId">$eventID[{event_name}]$</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="toStateId">{to_state_id}</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="fromNestedStateId">0</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="toNestedStateId">0</hkparam>\n'
@@ -271,11 +275,16 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
     val_oid = meta["hkbVariableValueSet"]
     dat_oid = meta["hkbBehaviorGraphData"]
 
-    # Declare both GripSwitchEvent and iGripSwitchMode in graph metadata
+    # Declare both directional events and iGripSwitchMode in graph metadata
     str_body = insert_before_param_close(
         objs[str_oid][1],
         "eventNames",
-        f"\t\t\t\t<hkcstring>{EVENT_NAME}</hkcstring>",
+        f"\t\t\t\t<hkcstring>{EVENT_TO_1H}</hkcstring>",
+    )
+    str_body = insert_before_param_close(
+        str_body,
+        "eventNames",
+        f"\t\t\t\t<hkcstring>{EVENT_TO_2H}</hkcstring>",
     )
     str_body = insert_before_param_close(
         str_body,
@@ -300,11 +309,23 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
         "\t\t\t\t\t<hkparam name=\"type\">VARIABLE_TYPE_INT32</hkparam>\n"
         "\t\t\t\t</hkobject>",
     )
-    dat_body = insert_before_param_close(
-        dat_body,
-        "eventInfos",
-        "\t\t\t\t<hkobject>\n\t\t\t\t\t<hkparam name=\"flags\">0</hkparam>\n\t\t\t\t</hkobject>",
-    )
+    for _ in range(2):  # one eventInfos entry per directional event
+        dat_body = insert_before_param_close(
+            dat_body,
+            "eventInfos",
+            "\t\t\t\t<hkobject>\n\t\t\t\t\t<hkparam name=\"flags\">0</hkparam>\n\t\t\t\t</hkobject>",
+        )
+    # numelements must match the added entries or hkxcmd over-reads into
+    # the next param and the whole graph fails to load (A-pose).
+    def _bump(body: str, param: str, delta: int) -> str:
+        return re.sub(
+            rf'(<hkparam name="{param}" numelements=")(\d+)(")',
+            lambda m: f"{m.group(1)}{int(m.group(2)) + delta}{m.group(3)}",
+            body,
+            count=1,
+        )
+    str_body = _bump(str_body, "eventNames", 2)
+    dat_body = _bump(dat_body, "eventInfos", 2)
 
     vanilla_written = 0
     added_written = 0
@@ -321,16 +342,16 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
     # Shared nodes per graph:
     #   #gripswitch$0 = startStateId binding -> iGripSwitchMode
     #   #gripswitch$1 = 0.15s smooth blend transition effect
-    #   #gripswitch$2 = transition array (GripSwitchEvent -> state 1)
-    #   #gripswitch$3 = transition array (GripSwitchEvent -> state 0)
+    #   #gripswitch$2 = transition array (GripSwitchTo1H -> state 1)
+    #   #gripswitch$3 = transition array (GripSwitchTo2H -> state 0)
     binding_id = f"#{MOD_CODE}$0"
     blend_id = f"#{MOD_CODE}$1"
     trans_to_1 = f"#{MOD_CODE}$2"
     trans_to_0 = f"#{MOD_CODE}$3"
     write_lf(out_dir / f"{binding_id}.txt", make_start_state_binding(binding_id))
     write_lf(out_dir / f"{blend_id}.txt", make_blend_effect(blend_id))
-    write_lf(out_dir / f"{trans_to_1}.txt", make_transition_array(trans_to_1, blend_id, 1))
-    write_lf(out_dir / f"{trans_to_0}.txt", make_transition_array(trans_to_0, blend_id, 0))
+    write_lf(out_dir / f"{trans_to_1}.txt", make_transition_array(trans_to_1, blend_id, 1, EVENT_TO_1H))
+    write_lf(out_dir / f"{trans_to_0}.txt", make_transition_array(trans_to_0, blend_id, 0, EVENT_TO_2H))
     added_written += 4
     next_id = 4
 
@@ -383,7 +404,11 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
         if gens[5] == gens[1] and gens[6] == gens[1]:
             continue
 
-        use_trans = "Idle" in msg_name or "Locomotion" in msg_name
+        # Every wrapper needs transitions: without them a GS_ wrapper
+        # entered during 1H grip stays in state 1 after revert (startStateId
+        # is only re-evaluated on activation), so the first attack after a
+        # 1H->2H switch plays both the 1H and 2H clips.
+        use_trans = True
         sel5 = get_wrapper_sm(gens[5], gens[1], f"{msg_name}_2HM", use_trans) if gens[5] != gens[1] else gens[5]
         sel6 = get_wrapper_sm(gens[6], gens[1], f"{msg_name}_2HW", use_trans) if gens[6] != gens[1] else gens[6]
 
@@ -423,7 +448,10 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
                 raise RuntimeError(f"{graph_key}: missing state pair {name_2h} -> {name_1h}")
             oid_2h, gen_2h, body_2h = by_name[name_2h]
             _, gen_1h, _ = by_name[name_1h]
-            use_trans = not ("Attack" in name_2h or "Unequip" in name_2h or "BlockHit" in name_2h)
+            # All wrappers need GripSwitchEvent transitions (see above);
+            # Unequip included: a transition-less Unequip wrapper entered
+            # during a sheathed auto-cast draw stays in state 1 after revert.
+            use_trans = True
             sm = get_wrapper_sm(gen_2h, gen_1h, name_2h, use_trans)
             patched = re.sub(
                 r'(\t\t\t<hkparam name="generator">)(#\d+)(</hkparam>)',
@@ -477,7 +505,7 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
                 write_vanilla(oid, body[: st_m.start()] + new_param + body[st_m.end() :])
                 break
 
-        # Add GripSwitchEvent self-transition on Weap_IdleState so Weap_IdleType_Behavior
+        # Add directional-event self-transitions on Weap_IdleState so Weap_IdleType_Behavior
         # (SELF_TRANSITION_MODE_TRANSITION_TO_START_STATE) re-enters Weap_Idle_Behavior
         # and re-evaluates startStateId = iRightHandType on every 2H <-> 1H toggle
         for oid, (cls, body) in objs.items():
@@ -506,7 +534,7 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
                         "\t\t\t\t\t</hkparam>\n"
                         f"\t\t\t\t\t<hkparam name=\"transition\">{blend_id}</hkparam>\n"
                         "\t\t\t\t\t<hkparam name=\"condition\">null</hkparam>\n"
-                        f"\t\t\t\t\t<hkparam name=\"eventId\">$eventID[{EVENT_NAME}]$</hkparam>\n"
+                        "\t\t\t\t\t<hkparam name=\"eventId\">$eventID[{EVENT_NAME}]$</hkparam>\n"
                         "\t\t\t\t\t<hkparam name=\"toStateId\">0</hkparam>\n"
                         "\t\t\t\t\t<hkparam name=\"fromNestedStateId\">0</hkparam>\n"
                         "\t\t\t\t\t<hkparam name=\"toNestedStateId\">0</hkparam>\n"
@@ -514,7 +542,9 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
                         "\t\t\t\t\t<hkparam name=\"flags\">0</hkparam>\n"
                         "\t\t\t\t</hkobject>"
                     )
-                    write_vanilla(tr_oid, insert_before_param_close(tr_body, "transitions", snippet))
+                    for ev in (EVENT_TO_1H, EVENT_TO_2H):
+                        tr_body = insert_before_param_close(tr_body, "transitions", snippet.replace("{EVENT_NAME}", ev))
+                    write_vanilla(tr_oid, tr_body)
                 break
 
     return vanilla_written, added_written

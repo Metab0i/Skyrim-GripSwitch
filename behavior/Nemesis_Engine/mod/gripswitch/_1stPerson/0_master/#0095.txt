@@ -1,5 +1,5 @@
 		<hkobject name="#0095" class="hkbBehaviorGraphStringData" signature="0xc713064e">
-			<hkparam name="eventNames" numelements="1217">
+			<hkparam name="eventNames" numelements="1219">
 				<hkcstring>FootLeft</hkcstring>
 				<hkcstring>FootRight</hkcstring>
 				<hkcstring>WeapEquip</hkcstring>
@@ -1218,7 +1218,8 @@
 				<hkcstring>NPCKillDLC2HeartStone</hkcstring>
 				<hkcstring>SoundPlay.NPCKillDLC2HeartStone</hkcstring>
 <!-- MOD_CODE ~gripswitch~ OPEN -->
-				<hkcstring>GripSwitchEvent</hkcstring>
+				<hkcstring>GripSwitchTo1H</hkcstring>
+				<hkcstring>GripSwitchTo2H</hkcstring>
 <!-- CLOSE -->
 			</hkparam>
 			<hkparam name="attributeNames" numelements="0"></hkparam>

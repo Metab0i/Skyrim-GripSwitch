@@ -133,6 +133,7 @@ namespace GripSwitch::Diag
 		SKSE::log::info("{}", std::format(a_fmt, std::forward<Args>(a_args)...));
 	}
 
+
 	class AnimEventSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
 	{
 	public:

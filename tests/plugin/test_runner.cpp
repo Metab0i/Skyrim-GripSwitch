@@ -3586,6 +3586,84 @@ namespace GripSwitchTests
 				}
 			} });
 
+			// 33. Burst left+right spell equip with NO wait between (favourite-group /
+			// hotbar style): the right-hand equip lands inside the 150ms
+			// auto-restore suppress window set by the left-hand auto-grip and must
+			// still unequip the 2H weapon. Test 29 waits 200ms, just outside it.
+			suite.push_back({ "33_burst_left_right_spell_no_wait", [](TestContext& t) {
+				ResetPlayerClean();
+				SetSettings(false, true, false);  // autoGripSwitch=true, sheathOnHip=false
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				DrawAndWait(true);
+				SleepMs(250);
+
+				EquipSpell(kFlamesSpell, kLeftHandSlot);
+				EquipSpell(kHealingSpell, kRightHandSlot);
+				SleepMs(600);
+
+				auto st = CaptureState();
+				t.Check(st.leftForm == kFlamesSpell, "burst: left hand should hold Flames");
+				t.Check(st.rightForm == kHealingSpell, "burst: right hand should hold Healing (weapon unequipped)");
+				t.Check(st.graph3P.mode == 0, "burst: mode should be 0 after dual-spell equip");
+				t.Check(st.modState.tracked == 0 && st.modState.armed == 0, "burst: tracked/armed should be 0");
+			} });
+
+			// 34. 1H->2H revert while drawn: the first moving attack after
+			// reverting must not double-fire (a GS_ wrapper stuck in state 1
+			// plays both the 1H and 2H clips). Guards ScheduleRevertRefresh
+			// + GripSwitchEvent transitions on Attack/BlockHit wrappers.
+			suite.push_back({ "34_revert_to_2h_moving_swing_single", [](TestContext& t) {
+				ResetPlayerClean();
+				SetSettings(false, true, false);  // autoGripSwitch=true, sheathOnHip=false
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				DrawAndWait(true);
+				SleepMs(250);
+
+				ToggleGrip();  // -> 1H
+				SleepMs(400);
+				auto st1 = CaptureState();
+				t.Check(st1.graph3P.mode == 1, "revert: mode should be 1 after first toggle");
+
+				ToggleGrip();  // -> 2H (Revert path)
+				SleepMs(400);
+				auto st = CaptureState();
+				t.Check(st.graph3P.mode == 0, "revert: mode should be 0 after second toggle");
+				t.Check(st.graph3P.rt == 6 && st.graph3P.lt == 6,
+					"revert: hand types should be 2H (6) after revert");
+				t.Check(st.modState.tracked == 0, "revert: tracked should be 0 after revert");
+
+				// Moving swing right after revert: preHitFrame must not
+				// double-fire beyond the normal 1P+3P tolerance.
+				t.CheckCanSwing("after 1H->2H revert", MoveMode::kWalking);
+			} });
+
+			// 35. Sheathed auto-cast (Hotbar-style): equip a left-hand spell
+			// while sheathed -> auto-grip to 1H + back-draw unsheathe ->
+			// unequip spell -> auto-revert to 2H. The first moving attack
+			// after the revert must not double-fire.
+			suite.push_back({ "35_sheathed_autocast_moving_swing_single", [](TestContext& t) {
+				ResetPlayerClean();
+				SetSettings(false, true, false);  // autoGripSwitch=true, sheathOnHip=false
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				DrawAndWait(true);
+				SleepMs(250);
+				DrawAndWait(false);  // sheathe
+				SleepMs(250);
+
+				EquipSpell(kFlamesSpell, kLeftHandSlot);  // auto-grip + back-draw
+				SleepMs(1200);
+				auto st1 = CaptureState();
+				t.Check(st1.modState.tracked != 0, "sheathed autocast: tracked should be set after left-spell equip");
+				t.Check(st1.graph3P.mode == 1, "sheathed autocast: mode should be 1 during back-draw");
+
+				UnequipSpell(kFlamesSpell, kLeftHandSlot);  // auto-revert to 2H
+				SleepMs(600);
+				auto st = CaptureState();
+				t.Check(st.graph3P.mode == 0, "sheathed autocast: mode should be 0 after auto-revert");
+				t.Check(st.modState.tracked == 0, "sheathed autocast: tracked should be 0 after auto-revert");
+
+				t.CheckCanSwing("after sheathed auto-cast revert", MoveMode::kWalking);
+			} });
 
 			return suite;
 		}

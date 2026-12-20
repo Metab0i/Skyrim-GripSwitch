@@ -3,7 +3,7 @@
 			<hkparam name="listeners" numelements="0"></hkparam>
 			<hkparam name="enterNotifyEvents">null</hkparam>
 			<hkparam name="exitNotifyEvents">null</hkparam>
-			<hkparam name="transitions">null</hkparam>
+			<hkparam name="transitions">#gripswitch$2</hkparam>
 			<hkparam name="generator">#3774</hkparam>
 			<hkparam name="name">GS_AttackRight_2HM_Sword_2H</hkparam>
 			<hkparam name="stateId">0</hkparam>

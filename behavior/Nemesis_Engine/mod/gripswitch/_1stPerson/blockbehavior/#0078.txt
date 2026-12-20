@@ -339,7 +339,7 @@
 					<hkparam name="type">VARIABLE_TYPE_POINTER</hkparam>
 				</hkobject>
 			</hkparam>
-			<hkparam name="eventInfos" numelements="39">
+			<hkparam name="eventInfos" numelements="41">
 				<hkobject>
 					<hkparam name="flags">0</hkparam>
 				</hkobject>
@@ -458,6 +458,9 @@
 					<hkparam name="flags">0</hkparam>
 				</hkobject>
 <!-- MOD_CODE ~gripswitch~ OPEN -->
+				<hkobject>
+					<hkparam name="flags">0</hkparam>
+				</hkobject>
 				<hkobject>
 					<hkparam name="flags">0</hkparam>
 				</hkobject>

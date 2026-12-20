@@ -1,5 +1,5 @@
 		<hkobject name="#0063" class="hkbBehaviorGraphStringData" signature="0xc713064e">
-			<hkparam name="eventNames" numelements="16">
+			<hkparam name="eventNames" numelements="18">
 				<hkcstring>SprintStop</hkcstring>
 				<hkcstring>SprintStart</hkcstring>
 				<hkcstring>FootLeft</hkcstring>
@@ -17,7 +17,8 @@
 				<hkcstring>tailCombatLocomotion</hkcstring>
 				<hkcstring>SneakSprintStartRoll</hkcstring>
 <!-- MOD_CODE ~gripswitch~ OPEN -->
-				<hkcstring>GripSwitchEvent</hkcstring>
+				<hkcstring>GripSwitchTo1H</hkcstring>
+				<hkcstring>GripSwitchTo2H</hkcstring>
 <!-- CLOSE -->
 			</hkparam>
 			<hkparam name="attributeNames" numelements="0"></hkparam>

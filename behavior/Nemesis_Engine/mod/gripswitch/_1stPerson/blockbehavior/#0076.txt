@@ -1,5 +1,5 @@
 		<hkobject name="#0076" class="hkbBehaviorGraphStringData" signature="0xc713064e">
-			<hkparam name="eventNames" numelements="39">
+			<hkparam name="eventNames" numelements="41">
 				<hkcstring>blockHitStop</hkcstring>
 				<hkcstring>blockStartOut</hkcstring>
 				<hkcstring>blockHitStart</hkcstring>
@@ -40,7 +40,8 @@
 				<hkcstring>SoundPlay</hkcstring>
 				<hkcstring>blockStopInstant</hkcstring>
 <!-- MOD_CODE ~gripswitch~ OPEN -->
-				<hkcstring>GripSwitchEvent</hkcstring>
+				<hkcstring>GripSwitchTo1H</hkcstring>
+				<hkcstring>GripSwitchTo2H</hkcstring>
 <!-- CLOSE -->
 			</hkparam>
 			<hkparam name="attributeNames" numelements="0"></hkparam>
