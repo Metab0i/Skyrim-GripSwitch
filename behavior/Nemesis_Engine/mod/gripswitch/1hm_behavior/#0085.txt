@@ -462,7 +462,8 @@
 				<hkcstring>StartAnimatedCamera</hkcstring>
 				<hkcstring>EndAnimatedCamera</hkcstring>
 <!-- MOD_CODE ~gripswitch~ OPEN -->
-				<hkcstring>GripSwitchEvent</hkcstring>
+				<hkcstring>GripSwitchTo1H</hkcstring>
+				<hkcstring>GripSwitchTo2H</hkcstring>
 <!-- CLOSE -->
 			</hkparam>
 			<hkparam name="attributeNames" numelements="0"></hkparam>

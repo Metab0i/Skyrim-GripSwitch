@@ -13,6 +13,7 @@ namespace GripSwitchIPC
 		kSetSettings = 2,
 		kQueryState = 3,
 		kClearRemembered = 4,
+		kSimMenuClick = 5,
 	};
 
 	struct TestSettings

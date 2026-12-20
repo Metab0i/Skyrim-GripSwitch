@@ -22,7 +22,8 @@ from pathlib import Path
 
 MOD_CODE = "gripswitch"
 VAR_NAME = "iGripSwitchMode"
-EVENT_NAME = "GripSwitchEvent"
+EVENT_TO_1H = "GripSwitchTo1H"
+EVENT_TO_2H = "GripSwitchTo2H"
 
 STATE_PAIRS: dict[str, list[tuple[str, str]]] = {
     "0_master": [
@@ -152,7 +153,7 @@ def make_blend_effect(obj_id: str) -> str:
     )
 
 
-def make_transition_array(obj_id: str, blend_id: str, to_state_id: int) -> str:
+def make_transition_array(obj_id: str, blend_id: str, event_name: str, to_state_id: int) -> str:
     return (
         f'\t\t<hkobject name="{obj_id}" class="hkbStateMachineTransitionInfoArray" signature="0xe397b11e">\n'
         f'\t\t\t<hkparam name="transitions" numelements="1">\n'
@@ -175,7 +176,7 @@ def make_transition_array(obj_id: str, blend_id: str, to_state_id: int) -> str:
         f'\t\t\t\t\t</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="transition">{blend_id}</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="condition">null</hkparam>\n'
-        f'\t\t\t\t\t<hkparam name="eventId">$eventID[{EVENT_NAME}]$</hkparam>\n'
+        f'\t\t\t\t\t<hkparam name="eventId">$eventID[{event_name}]$</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="toStateId">{to_state_id}</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="fromNestedStateId">0</hkparam>\n'
         f'\t\t\t\t\t<hkparam name="toNestedStateId">0</hkparam>\n'
@@ -271,11 +272,12 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
     val_oid = meta["hkbVariableValueSet"]
     dat_oid = meta["hkbBehaviorGraphData"]
 
-    # Declare both GripSwitchEvent and iGripSwitchMode in graph metadata
+    # Declare GripSwitchTo1H, GripSwitchTo2H, and iGripSwitchMode in graph metadata
     str_body = insert_before_param_close(
         objs[str_oid][1],
         "eventNames",
-        f"\t\t\t\t<hkcstring>{EVENT_NAME}</hkcstring>",
+        f"\t\t\t\t<hkcstring>{EVENT_TO_1H}</hkcstring>\n"
+        f"\t\t\t\t<hkcstring>{EVENT_TO_2H}</hkcstring>",
     )
     str_body = insert_before_param_close(
         str_body,
@@ -303,6 +305,7 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
     dat_body = insert_before_param_close(
         dat_body,
         "eventInfos",
+        "\t\t\t\t<hkobject>\n\t\t\t\t\t<hkparam name=\"flags\">0</hkparam>\n\t\t\t\t</hkobject>\n"
         "\t\t\t\t<hkobject>\n\t\t\t\t\t<hkparam name=\"flags\">0</hkparam>\n\t\t\t\t</hkobject>",
     )
 
@@ -329,8 +332,8 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
     trans_to_0 = f"#{MOD_CODE}$3"
     write_lf(out_dir / f"{binding_id}.txt", make_start_state_binding(binding_id))
     write_lf(out_dir / f"{blend_id}.txt", make_blend_effect(blend_id))
-    write_lf(out_dir / f"{trans_to_1}.txt", make_transition_array(trans_to_1, blend_id, 1))
-    write_lf(out_dir / f"{trans_to_0}.txt", make_transition_array(trans_to_0, blend_id, 0))
+    write_lf(out_dir / f"{trans_to_1}.txt", make_transition_array(trans_to_1, blend_id, EVENT_TO_1H, 1))
+    write_lf(out_dir / f"{trans_to_0}.txt", make_transition_array(trans_to_0, blend_id, EVENT_TO_2H, 0))
     added_written += 4
     next_id = 4
 
@@ -383,7 +386,7 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
         if gens[5] == gens[1] and gens[6] == gens[1]:
             continue
 
-        use_trans = "Idle" in msg_name or "Locomotion" in msg_name
+        use_trans = not graph_key.endswith("weapequip")
         sel5 = get_wrapper_sm(gens[5], gens[1], f"{msg_name}_2HM", use_trans) if gens[5] != gens[1] else gens[5]
         sel6 = get_wrapper_sm(gens[6], gens[1], f"{msg_name}_2HW", use_trans) if gens[6] != gens[1] else gens[6]
 
@@ -423,7 +426,7 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
                 raise RuntimeError(f"{graph_key}: missing state pair {name_2h} -> {name_1h}")
             oid_2h, gen_2h, body_2h = by_name[name_2h]
             _, gen_1h, _ = by_name[name_1h]
-            use_trans = not ("Attack" in name_2h or "Unequip" in name_2h or "BlockHit" in name_2h)
+            use_trans = not graph_key.endswith("weapequip")
             sm = get_wrapper_sm(gen_2h, gen_1h, name_2h, use_trans)
             patched = re.sub(
                 r'(\t\t\t<hkparam name="generator">)(#\d+)(</hkparam>)',
@@ -486,35 +489,89 @@ def patch_graph(vanilla_xml: Path, out_dir: Path, graph_key: str) -> tuple[int, 
                 if tm and tm.group(1) in objs:
                     tr_oid = tm.group(1)
                     tr_body = objs[tr_oid][1]
-                    snippet = (
-                        "\t\t\t\t<hkobject>\n"
-                        "\t\t\t\t\t<hkparam name=\"triggerInterval\">\n"
-                        "\t\t\t\t\t\t<hkobject>\n"
-                        "\t\t\t\t\t\t\t<hkparam name=\"enterEventId\">-1</hkparam>\n"
-                        "\t\t\t\t\t\t\t<hkparam name=\"exitEventId\">-1</hkparam>\n"
-                        "\t\t\t\t\t\t\t<hkparam name=\"enterTime\">0.000000</hkparam>\n"
-                        "\t\t\t\t\t\t\t<hkparam name=\"exitTime\">0.000000</hkparam>\n"
-                        "\t\t\t\t\t\t</hkobject>\n"
-                        "\t\t\t\t\t</hkparam>\n"
-                        "\t\t\t\t\t<hkparam name=\"initiateInterval\">\n"
-                        "\t\t\t\t\t\t<hkobject>\n"
-                        "\t\t\t\t\t\t\t<hkparam name=\"enterEventId\">-1</hkparam>\n"
-                        "\t\t\t\t\t\t\t<hkparam name=\"exitEventId\">-1</hkparam>\n"
-                        "\t\t\t\t\t\t\t<hkparam name=\"enterTime\">0.000000</hkparam>\n"
-                        "\t\t\t\t\t\t\t<hkparam name=\"exitTime\">0.000000</hkparam>\n"
-                        "\t\t\t\t\t\t</hkobject>\n"
-                        "\t\t\t\t\t</hkparam>\n"
-                        f"\t\t\t\t\t<hkparam name=\"transition\">{blend_id}</hkparam>\n"
-                        "\t\t\t\t\t<hkparam name=\"condition\">null</hkparam>\n"
-                        f"\t\t\t\t\t<hkparam name=\"eventId\">$eventID[{EVENT_NAME}]$</hkparam>\n"
-                        "\t\t\t\t\t<hkparam name=\"toStateId\">0</hkparam>\n"
-                        "\t\t\t\t\t<hkparam name=\"fromNestedStateId\">0</hkparam>\n"
-                        "\t\t\t\t\t<hkparam name=\"toNestedStateId\">0</hkparam>\n"
-                        "\t\t\t\t\t<hkparam name=\"priority\">0</hkparam>\n"
-                        "\t\t\t\t\t<hkparam name=\"flags\">0</hkparam>\n"
-                        "\t\t\t\t</hkobject>"
-                    )
+                    def make_idle_reenter(evt_name: str) -> str:
+                        return (
+                            "\t\t\t\t<hkobject>\n"
+                            "\t\t\t\t\t<hkparam name=\"triggerInterval\">\n"
+                            "\t\t\t\t\t\t<hkobject>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"enterEventId\">-1</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"exitEventId\">-1</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"enterTime\">0.000000</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"exitTime\">0.000000</hkparam>\n"
+                            "\t\t\t\t\t\t</hkobject>\n"
+                            "\t\t\t\t\t</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"initiateInterval\">\n"
+                            "\t\t\t\t\t\t<hkobject>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"enterEventId\">-1</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"exitEventId\">-1</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"enterTime\">0.000000</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"exitTime\">0.000000</hkparam>\n"
+                            "\t\t\t\t\t\t</hkobject>\n"
+                            "\t\t\t\t\t</hkparam>\n"
+                            f"\t\t\t\t\t<hkparam name=\"transition\">{blend_id}</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"condition\">null</hkparam>\n"
+                            f"\t\t\t\t\t<hkparam name=\"eventId\">$eventID[{evt_name}]$</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"toStateId\">0</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"fromNestedStateId\">0</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"toNestedStateId\">0</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"priority\">0</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"flags\">0</hkparam>\n"
+                            "\t\t\t\t</hkobject>"
+                        )
+                    snippet = make_idle_reenter(EVENT_TO_1H) + "\n" + make_idle_reenter(EVENT_TO_2H)
                     write_vanilla(tr_oid, insert_before_param_close(tr_body, "transitions", snippet))
+                break
+        # Add GripSwitchTo2H wildcard transitions on 1HM_Readied_BehaviorGraph so reverting
+        # from any 1H readied state (e.g. 1HM_H2H_Readied after spell/offhand unequip) exits
+        # 1HM_H2H_Readied_Default_Behavior and cleanly re-enters 2GS_Readied (5) or 2HM_Readied (6).
+        for oid, (cls, body) in objs.items():
+            if cls == "hkbStateMachine" and '<hkparam name="name">1HM_Readied_BehaviorGraph</hkparam>' in body:
+                wt = re.search(r'<hkparam name="wildcardTransitions">(#\d+)</hkparam>', body)
+                if wt and wt.group(1) in objs:
+                    wt_oid = wt.group(1)
+                    wt_body = objs[wt_oid][1]
+                    cond5_id = f"#{MOD_CODE}${next_id}"
+                    cond6_id = f"#{MOD_CODE}${next_id + 1}"
+                    next_id += 2
+                    for cid, lh_val in ((cond5_id, 5), (cond6_id, 6)):
+                        write_lf(
+                            out_dir / f"{cid}.txt",
+                            f'\t\t<hkobject name="{cid}" class="hkbExpressionCondition" signature="0x1c3c1045">\n'
+                            f'\t\t\t<hkparam name="expression">iLeftHandType == {lh_val}</hkparam>\n'
+                            f'\t\t</hkobject>\n',
+                        )
+                    added_written += 2
+                    def make_readied_2h(cond_id: str, to_state: int) -> str:
+                        return (
+                            "\t\t\t\t<hkobject>\n"
+                            "\t\t\t\t\t<hkparam name=\"triggerInterval\">\n"
+                            "\t\t\t\t\t\t<hkobject>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"enterEventId\">-1</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"exitEventId\">-1</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"enterTime\">0.000000</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"exitTime\">0.000000</hkparam>\n"
+                            "\t\t\t\t\t\t</hkobject>\n"
+                            "\t\t\t\t\t</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"initiateInterval\">\n"
+                            "\t\t\t\t\t\t<hkobject>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"enterEventId\">-1</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"exitEventId\">-1</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"enterTime\">0.000000</hkparam>\n"
+                            "\t\t\t\t\t\t\t<hkparam name=\"exitTime\">0.000000</hkparam>\n"
+                            "\t\t\t\t\t\t</hkobject>\n"
+                            "\t\t\t\t\t</hkparam>\n"
+                            f"\t\t\t\t\t<hkparam name=\"transition\">{blend_id}</hkparam>\n"
+                            f"\t\t\t\t\t<hkparam name=\"condition\">{cond_id}</hkparam>\n"
+                            f"\t\t\t\t\t<hkparam name=\"eventId\">$eventID[{EVENT_TO_2H}]$</hkparam>\n"
+                            f"\t\t\t\t\t<hkparam name=\"toStateId\">{to_state}</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"fromNestedStateId\">0</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"toNestedStateId\">0</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"priority\">0</hkparam>\n"
+                            "\t\t\t\t\t<hkparam name=\"flags\">FLAG_IS_LOCAL_WILDCARD</hkparam>\n"
+                            "\t\t\t\t</hkobject>"
+                        )
+                    wt_snippet = make_readied_2h(cond5_id, 5) + "\n" + make_readied_2h(cond6_id, 6)
+                    write_vanilla(wt_oid, insert_before_param_close(wt_body, "transitions", wt_snippet))
                 break
 
     return vanilla_written, added_written

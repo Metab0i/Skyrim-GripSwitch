@@ -19,7 +19,7 @@
 					</hkparam>
 					<hkparam name="transition">#gripswitch$1</hkparam>
 					<hkparam name="condition">null</hkparam>
-					<hkparam name="eventId">$eventID[GripSwitchEvent]$</hkparam>
+					<hkparam name="eventId">$eventID[GripSwitchTo1H]$</hkparam>
 					<hkparam name="toStateId">1</hkparam>
 					<hkparam name="fromNestedStateId">0</hkparam>
 					<hkparam name="toNestedStateId">0</hkparam>

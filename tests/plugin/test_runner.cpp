@@ -3557,6 +3557,118 @@ namespace GripSwitchTests
 				t.CheckCanSwing("Same-FormID dual 2H manual G swing", false);
 				t.CheckCanBlock("Same-FormID dual 2H manual G block");
 
+				// B2. Stacked 2x Iron Greatsword via InventoryMenu-style UnequipObject redirect
+				//     (both L-then-R and R-then-L orders, plus hand-specific unequip while dual-wielding).
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* gs = RE::TESForm::LookupByID<RE::TESBoundObject>(kIronGreatsword);
+					if (player && gs) {
+						auto counts = player->GetInventoryCounts([gs](RE::TESBoundObject& a_item) {
+							return &a_item == gs;
+						});
+						auto it = counts.find(gs);
+						const int have = it != counts.end() ? it->second : 0;
+						if (have < 2) {
+							player->AddObjectToContainer(gs, nullptr, 2 - have, nullptr);
+						}
+					}
+				});
+				SleepMs(150);
+				auto simMenuClick = [](std::uint8_t a_hand) {
+					RunOnGameThread([a_hand] {
+						std::uint8_t h = a_hand;
+						if (auto* msg = SKSE::GetMessagingInterface()) {
+							msg->Dispatch(GripSwitchIPC::kSimMenuClick, &h, sizeof(h), GripSwitchIPC::kPluginName);
+						}
+					});
+				};
+				auto setInvMenu = [](bool a_open) {
+					RunOnGameThread([a_open] {
+						if (auto* q = RE::UIMessageQueue::GetSingleton()) {
+							q->AddMessage(RE::InventoryMenu::MENU_NAME,
+								a_open ? RE::UI_MESSAGE_TYPE::kShow : RE::UI_MESSAGE_TYPE::kHide, nullptr);
+						}
+					});
+					SleepMs(200);
+				};
+
+				// L-then-R: equip 1st Iron Greatsword in Left Hand, open InventoryMenu, click Right (LMB)
+				// which Skyrim emits as UnequipObject -> must redirect to EquipObject(RightHand).
+				EquipItem(kIronGreatsword, kLeftHandSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+				setInvMenu(true);
+				simMenuClick(0); // LMB -> Right Hand
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* gs = RE::TESForm::LookupByID<RE::TESBoundObject>(kIronGreatsword);
+					if (player && gs) {
+						RE::ActorEquipManager::GetSingleton()->UnequipObject(
+							player, gs, nullptr, 1, nullptr, false, false, false, false, nullptr);
+					}
+				});
+				SleepMs(200);
+				setInvMenu(false);
+				SleepMs(450);
+				auto stStackLR = CaptureState();
+				t.Check(stStackLR.rightForm == kIronGreatsword && stStackLR.leftForm == kIronGreatsword &&
+				        stStackLR.graph3P.mode == 1 && stStackLR.modState.leftTracked == kIronGreatsword,
+					"Stacked 2x Greatsword (L-then-R menu redirect): expected both hands Iron Greatsword in 1H mode");
+				t.CheckRenderedModels(stStackLR, "Stacked 2x Greatsword L-then-R");
+				t.CheckCanSwing("Stacked 2x Greatsword L-then-R right", true);
+				t.CheckCanSwingLeftButton("Stacked 2x Greatsword L-then-R left");
+				t.CheckCanDualAttackButton("Stacked 2x Greatsword L-then-R dual");
+
+				// While dual-wielding 2x Iron Greatsword, LMB click in InventoryMenu unequips RIGHT only.
+				setInvMenu(true);
+				simMenuClick(0); // LMB -> unequip Right Hand only
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* gs = RE::TESForm::LookupByID<RE::TESBoundObject>(kIronGreatsword);
+					if (player && gs) {
+						RE::ActorEquipManager::GetSingleton()->UnequipObject(
+							player, gs, nullptr, 1, nullptr, false, false, false, false, nullptr);
+					}
+				});
+				SleepMs(200);
+				setInvMenu(false);
+				SleepMs(400);
+				auto stUneqR = CaptureState();
+				t.Check(stUneqR.rightForm == 0 && stUneqR.leftForm == kIronGreatsword &&
+				        stUneqR.modState.leftTracked == kIronGreatsword,
+					"Stacked 2x Greatsword menu LMB unequip: expected Right empty and Left Greatsword kept");
+
+				// R-then-L: equip 1st Iron Greatsword in Right Hand (2H mode), open InventoryMenu, click Left (RMB)
+				// which Skyrim emits as UnequipObject -> must redirect to auto-grip + EquipObject(LeftHand).
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				EquipItem(kIronGreatsword, kBothHandsSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+				setInvMenu(true);
+				simMenuClick(1); // RMB -> Left Hand
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* gs = RE::TESForm::LookupByID<RE::TESBoundObject>(kIronGreatsword);
+					if (player && gs) {
+						RE::ActorEquipManager::GetSingleton()->UnequipObject(
+							player, gs, nullptr, 1, nullptr, false, false, false, false, nullptr);
+					}
+				});
+				SleepMs(200);
+				setInvMenu(false);
+				SleepMs(450);
+				auto stStackRL = CaptureState();
+				t.Check(stStackRL.rightForm == kIronGreatsword && stStackRL.leftForm == kIronGreatsword &&
+				        stStackRL.graph3P.mode == 1 && stStackRL.modState.leftTracked == kIronGreatsword,
+					"Stacked 2x Greatsword (R-then-L menu redirect): expected both hands Iron Greatsword in 1H mode");
+				t.CheckRenderedModels(stStackRL, "Stacked 2x Greatsword R-then-L");
+				t.CheckCanSwing("Stacked 2x Greatsword R-then-L right", true);
+				t.CheckCanSwingLeftButton("Stacked 2x Greatsword R-then-L left");
+				t.CheckCanDualAttackButton("Stacked 2x Greatsword R-then-L dual");
+
 				// C. Left-hand 2H sheathing & unsheathing with sheathOnHip=false and sheathOnHip=true.
 				for (bool hip : { false, true }) {
 					const std::string pfx = std::string("Dual2H sheath hip=") + (hip ? "1" : "0");
@@ -3583,6 +3695,227 @@ namespace GripSwitchTests
 					t.CheckRenderedModels(stDrawn, pfx);
 					t.CheckCanSwing(pfx + " right", true);
 					t.CheckCanSwingLeftButton(pfx + " left");
+				}
+			} });
+			suite.push_back({ "38_dual_spell_and_sheathed_auto_grip_revert", [](TestContext& t) {
+				// A. Simultaneous dual-spell equip (same frame, 0ms gap like SkyUI Save Equip State)
+				//    while holding a 2H weapon in 1H grip -> BOTH hands must equip their spells.
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(200);
+				DrawAndWait(true);
+				ToggleGrip();
+				SleepMs(300);
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* flames = RE::TESForm::LookupByID<RE::SpellItem>(kFlamesSpell);
+					auto* heal = RE::TESForm::LookupByID<RE::SpellItem>(kHealingSpell);
+					auto* leftSlot = RE::TESForm::LookupByID<RE::BGSEquipSlot>(kLeftHandSlot);
+					auto* rightSlot = RE::TESForm::LookupByID<RE::BGSEquipSlot>(kRightHandSlot);
+					if (player && flames && heal && leftSlot && rightSlot) {
+						auto* mgr = RE::ActorEquipManager::GetSingleton();
+						mgr->EquipSpell(player, flames, leftSlot);
+						mgr->EquipSpell(player, heal, rightSlot);
+					}
+				});
+				SleepMs(450);
+				auto stDual = CaptureState();
+				t.Check(stDual.leftForm == kFlamesSpell && stDual.rightForm == kHealingSpell &&
+				        stDual.modState.tracked == 0 && stDual.graph3P.mode == 0,
+					"Dual-spell same-frame equip from 1H grip: expected left=Flames, right=Healing, tracked=0");
+				// B. Drawn 2H -> auto-grip left-hand spell -> unequip spell -> moving 2H attack:
+				//    must fire weaponSwing exactly once (no double-hit) and keep 2H clips clean.
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(200);
+				DrawAndWait(true);
+				SleepMs(250);
+				EquipSpell(kFlamesSpell, kLeftHandSlot);
+				SleepMs(450);
+				UnequipSpell(kFlamesSpell, kLeftHandSlot);
+				for (int w = 0; w < 50; ++w) {
+					SleepMs(50);
+					auto stPoll = CaptureState();
+					if (stPoll.modState.tracked == 0 && stPoll.graph3P.mode == 0) {
+						break;
+					}
+				}
+				SleepMs(150);
+				{
+					const auto evStart = GetEventsSnapshot().size();
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(200);
+					t.CheckCanSwing("Drawn auto-grip spell revert moving swing", false);
+					StopOrResumeLocomotion();
+					auto stAfter = CaptureState();
+					auto evs = GetEventsSnapshot();
+					int swingCount = 0;
+					for (std::size_t i = evStart; i < evs.size(); ++i) {
+						if (evs[i].tag == "weaponSwing") {
+							++swingCount;
+						}
+					}
+					t.Check(swingCount == 1,
+						"Drawn auto-grip spell revert moving attack: expected exactly 1 weaponSwing, got " +
+						std::to_string(swingCount));
+					t.Check(!ClipsContainAny(stAfter.graph3P.clips, { "1hm_" }),
+						"Drawn auto-grip spell revert: 1H clip active after revert to 2H");
+				}
+
+				// C. Sheathed 2H -> equip spell in left hand -> unsheathe -> unequip spell -> moving attack:
+				//    must not contaminate 2H state or double-fire weaponSwing / mix 1H+2H clips.
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(200);
+				DrawAndWait(false);
+				SleepMs(250);
+				EquipSpell(kFlamesSpell, kLeftHandSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+				SleepMs(450);
+				UnequipSpell(kFlamesSpell, kLeftHandSlot);
+				for (int w = 0; w < 50; ++w) {
+					SleepMs(50);
+					auto stPoll = CaptureState();
+					if (stPoll.modState.tracked == 0 && stPoll.graph3P.mode == 0) {
+						break;
+					}
+				}
+				SleepMs(150);
+				auto stRev = CaptureState();
+				t.Check(stRev.rightForm == kIronWarhammer && stRev.graph3P.mode == 0 && stRev.modState.tracked == 0,
+					"Sheathed auto-grip spell revert: expected 2H mode=0, tracked=0");
+				const auto evStart = GetEventsSnapshot().size();
+				SetMoveVec(0.0f, 1.0f, true);
+				SleepMs(200);
+				t.CheckCanSwing("Sheathed auto-grip spell revert moving swing", false);
+				StopOrResumeLocomotion();
+				auto stAfter = CaptureState();
+				auto evs = GetEventsSnapshot();
+				int swingCount = 0;
+				for (std::size_t i = evStart; i < evs.size(); ++i) {
+					if (evs[i].tag == "weaponSwing") {
+						++swingCount;
+					}
+				}
+				t.Check(swingCount == 1,
+					"Sheathed auto-grip spell revert moving attack: expected exactly 1 weaponSwing, got " +
+					std::to_string(swingCount));
+				t.Check(!ClipsContainAny(stAfter.graph3P.clips, { "1hm_" }),
+					"Sheathed auto-grip spell revert: 1H clip active after revert to 2H");
+			} });
+			suite.push_back({ "39_same_form_dual_2h_all_paths", [](TestContext& t) {
+				auto ensureTwo = [](RE::FormID a_id) {
+					RunOnGameThread([a_id] {
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(a_id);
+						if (player && obj) {
+							auto counts = player->GetInventoryCounts([obj](RE::TESBoundObject& a_item) {
+								return &a_item == obj;
+							});
+							auto it = counts.find(obj);
+							const int have = it != counts.end() ? it->second : 0;
+							if (have < 2) {
+								player->AddObjectToContainer(obj, nullptr, 2 - have, nullptr);
+							}
+						}
+					});
+					SleepMs(120);
+				};
+				auto simMenuClick = [](std::uint8_t a_hand) {
+					RunOnGameThread([a_hand] {
+						std::uint8_t h = a_hand;
+						if (auto* msg = SKSE::GetMessagingInterface()) {
+							msg->Dispatch(GripSwitchIPC::kSimMenuClick, &h, sizeof(h), GripSwitchIPC::kPluginName);
+						}
+					});
+				};
+				auto setInvMenu = [](bool a_open) {
+					RunOnGameThread([a_open] {
+						if (auto* q = RE::UIMessageQueue::GetSingleton()) {
+							q->AddMessage(RE::InventoryMenu::MENU_NAME,
+								a_open ? RE::UI_MESSAGE_TYPE::kShow : RE::UI_MESSAGE_TYPE::kHide, nullptr);
+						}
+					});
+					SleepMs(180);
+				};
+				auto menuUnequipClick = [&](RE::FormID a_id, std::uint8_t a_hand) {
+					setInvMenu(true);
+					simMenuClick(a_hand);
+					RunOnGameThread([a_id] {
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(a_id);
+						if (player && obj) {
+							RE::ActorEquipManager::GetSingleton()->UnequipObject(
+								player, obj, nullptr, 1, nullptr, false, false, false, false, nullptr);
+						}
+					});
+					SleepMs(180);
+					setInvMenu(false);
+					SleepMs(450);
+				};
+				auto checkDualAnimHealth = [&](const std::string& a_pfx, RE::FormID a_id) {
+					auto st = CaptureState();
+					t.Check(st.rightForm == a_id && st.leftForm == a_id,
+						a_pfx + ": expected both hands equipped with same 2H form");
+					t.Check(st.modState.tracked == a_id && st.modState.leftTracked == a_id,
+						a_pfx + ": expected tracked==leftTracked==form");
+					t.Check(st.graph3P.mode == 1,
+						a_pfx + ": expected iGripSwitchMode==1");
+					t.Check(st.graph3P.rt >= 1 && st.graph3P.rt <= 4 && st.graph3P.lt >= 1 && st.graph3P.lt <= 4,
+						a_pfx + ": invalid 3P hand types rt=" + std::to_string(st.graph3P.rt) +
+						" lt=" + std::to_string(st.graph3P.lt));
+					t.Check(!st.graph3P.clips.empty(),
+						a_pfx + ": T-POSE detected (3P active clips empty)");
+					t.Check(!ClipsContainAny(st.graph3P.clips, { "2hm_", "2hw_" }),
+						a_pfx + ": 2H clip active while dual-wielding same 2H");
+					t.CheckRenderedModels(st, a_pfx);
+				};
+
+				ensureTwo(kIronGreatsword);
+				ensureTwo(kIronWarhammer);
+
+				for (const auto [weapId, weapName] : std::initializer_list<std::pair<RE::FormID, const char*>>{
+						 { kIronGreatsword, "Greatsword" },
+						 { kIronWarhammer, "Warhammer" } }) {
+					for (bool startDrawn : { false, true }) {
+						for (bool leftFirst : { false, true }) {
+							const std::string pfx = std::string("2x") + weapName +
+								(startDrawn ? " drawn " : " sheathed ") +
+								(leftFirst ? "L->R" : "R->L");
+							ResetPlayerClean();
+							SetSettings(false, true, false, true);
+							if (leftFirst) {
+								EquipItem(weapId, kLeftHandSlot);
+							} else {
+								EquipItem(weapId, kBothHandsSlot);
+							}
+							SleepMs(250);
+							if (startDrawn) {
+								DrawAndWait(true);
+							}
+							// Click opposite hand in InventoryMenu (Skyrim emits UnequipObject on stack)
+							menuUnequipClick(weapId, leftFirst ? 0 : 1);
+							if (!startDrawn) {
+								DrawAndWait(true);
+								SleepMs(400);
+							}
+							checkDualAnimHealth(pfx + " [idle]", weapId);
+							t.CheckCanSwing(pfx + " [R-swing]", true);
+							t.CheckCanSwingLeftButton(pfx + " [L-swing]");
+							t.CheckCanDualAttackButton(pfx + " [Dual-swing]");
+
+							// Sheathe and re-draw with both same-FormID 2H equipped
+							DrawAndWait(false);
+							SleepMs(350);
+							DrawAndWait(true);
+							SleepMs(450);
+							checkDualAnimHealth(pfx + " [post-sheathe-draw]", weapId);
+						}
+					}
 				}
 			} });
 
@@ -3703,8 +4036,22 @@ namespace GripSwitchTests
 
 			std::vector<TestResult> results;
 			for (auto& tc : runnable) {
-				if (!g_cfg.filter.empty() && ToLower(tc.name).find(ToLower(g_cfg.filter)) == std::string::npos) {
-					continue;
+				if (!g_cfg.filter.empty()) {
+					const auto lowerName = ToLower(tc.name);
+					bool matched = false;
+					std::size_t pos = 0;
+					while (pos <= g_cfg.filter.size()) {
+						const auto comma = g_cfg.filter.find(',', pos);
+						const auto tok = ToLower(g_cfg.filter.substr(
+							pos, comma == std::string::npos ? std::string::npos : comma - pos));
+						if (!tok.empty() && lowerName.find(tok) != std::string::npos) {
+							matched = true;
+							break;
+						}
+						if (comma == std::string::npos) break;
+						pos = comma + 1;
+					}
+					if (!matched) continue;
 				}
 				g_locomotionMode.store(tc.locomotion, std::memory_order_release);
 				g_firstPersonMode.store(tc.firstPerson, std::memory_order_release);
