@@ -2882,6 +2882,143 @@ namespace GripSwitchTests
 					}
 				}
 			} });
+			suite.push_back({ "33_lmb_draw_and_rapid_sheathe_stress", [](TestContext& t) {
+				auto pressAttackButton = []() {
+					auto send = [](float a_val, float a_held) {
+						RunOnGameThread([a_val, a_held] {
+							auto* pc = RE::PlayerControls::GetSingleton();
+							auto* abh = pc ? pc->attackBlockHandler : nullptr;
+							auto* ue = RE::UserEvents::GetSingleton();
+							if (!abh || !ue) {
+								return;
+							}
+							if (auto* ev = RE::ButtonEvent::Create(
+									RE::INPUT_DEVICE::kMouse, ue->rightAttack, 0, a_val, a_held)) {
+								if (abh->CanProcess(ev)) {
+									abh->ProcessButton(ev, &pc->data);
+								}
+								delete ev;
+							}
+						});
+					};
+					send(1.0f, 0.0f);
+					SleepMs(40);
+					send(1.0f, 0.04f);
+					SleepMs(40);
+					send(0.0f, 0.08f);
+				};
+
+				// Part A: Drawing via AttackBlockHandler::ProcessButton (LMB) while sheathed with sheathOnHip=false
+				// must play 2H back-draw (rt=5/6), never 1H draw (rt=4).
+				struct OffhandCase {
+					const char* name;
+					RE::FormID  id;
+					bool        isSpell;
+				};
+				static constexpr OffhandCase kLmbOffhands[] = {
+					{ "flames", kFlamesSpell, true },
+					{ "torch",  kTorch,       false },
+					{ "shield", kIronShield,  false },
+				};
+				static constexpr OffhandCase kOffhands[] = {
+					{ "dagger", kIronDagger, false },
+					{ "flames", kFlamesSpell, true },
+					{ "torch",  kTorch,       false },
+					{ "shield", kIronShield,  false },
+				};
+				for (const auto& oh : kLmbOffhands) {
+					ResetPlayerClean();
+					SetSettings(false, true, false);
+
+					EquipItem(kIronWarhammer, kBothHandsSlot);
+					SleepMs(250);
+					DrawAndWait(true);
+					if (oh.isSpell) {
+						EquipSpell(oh.id, kLeftHandSlot);
+					} else {
+						EquipItem(oh.id, kLeftHandSlot);
+					}
+					SleepMs(1200);
+
+					// Sheathe cleanly
+						DrawAndWait(false);
+						SleepMs(600);
+
+						// Draw via LMB (AttackBlockHandler::ProcessButton)
+						const auto mark = EventMark();
+						pressAttackButton();
+						const bool drew = WaitForEvent("weaponDraw", 2500, mark);
+						SleepMs(600);
+
+						const std::string pfx = std::string("LMB-draw(") + oh.name + ")";
+						t.Check(drew, pfx + ": weaponDraw did not fire from AttackBlockHandler::ProcessButton");
+
+						auto evs = GetEventsSnapshot();
+						std::int32_t drawRt = -1;
+						for (std::size_t i = mark; i < evs.size(); ++i) {
+							if (evs[i].tag == "BeginWeaponDraw") {
+								drawRt = evs[i].rt;
+								break;
+							}
+						}
+						t.Check(drawRt == 5 || drawRt == 6,
+							pfx + ": expected 2H back-draw BeginWeaponDraw rt=5/6, got rt=" + std::to_string(drawRt));
+
+						auto st = CaptureState();
+						t.Check(st.weaponState == static_cast<int>(RE::WEAPON_STATE::kDrawn),
+							pfx + ": expected kDrawn after LMB draw");
+						t.Check(st.graph3P.mode == 1, pfx + ": expected 3P mode=1 after back-draw completes");
+						t.CheckNoH2H(st, pfx);
+						t.CheckRenderedModels(st, pfx);
+				}
+
+				// Part B: Rapid sheathe/unsheathe stress in 1P + camera toggle to 3P (no missed/stacked sheathes)
+				for (const auto& oh : kOffhands) {
+					ResetPlayerClean();
+					SetSettings(false, true, false);
+					SetCamera(true);
+					SleepMs(150);
+
+					EquipItem(kIronWarhammer, kBothHandsSlot);
+					SleepMs(250);
+					DrawAndWait(true);
+					if (oh.isSpell) {
+						EquipSpell(oh.id, kLeftHandSlot);
+					} else {
+						EquipItem(oh.id, kLeftHandSlot);
+					}
+					SleepMs(450);
+
+					// Repeated full sheathe/draw cycles in 1P, then toggle to 3P and verify clean state (no stacking)
+					for (int cycle = 0; cycle < 2; ++cycle) {
+						DrawAndWait(false);
+						SleepMs(100);
+						DrawAndWait(true);
+						SleepMs(100);
+					}
+					DrawAndWait(false);
+					SleepMs(200);
+
+					SetCamera(false);
+					SleepMs(300);
+
+					const std::string pfx = std::string("RapidSheathe(") + oh.name + ")";
+					auto stSheathed = CaptureState();
+					t.Check(stSheathed.weaponState == static_cast<int>(RE::WEAPON_STATE::kSheathed),
+						pfx + ": expected kSheathed after 3x 1P sheathe/draw cycles, got ws=" +
+						std::to_string(stSheathed.weaponState));
+					// Single draw must reach kDrawn with weapon in hand (no stacking)
+					DrawAndWait(true);
+					SleepMs(400);
+					auto stDrawn = CaptureState();
+					t.Check(stDrawn.weaponState == static_cast<int>(RE::WEAPON_STATE::kDrawn),
+						pfx + ": single draw after rapid sheathe did not reach kDrawn, got ws=" +
+						std::to_string(stDrawn.weaponState));
+					t.Check(stDrawn.bones3P.weaponHand > 0,
+						pfx + ": 3P weapon missing from hand after single draw");
+					t.Check(stDrawn.graph3P.mode == 1, pfx + ": expected 1H mode=1 after single draw");
+				}
+			} });
 
 
 			return suite;

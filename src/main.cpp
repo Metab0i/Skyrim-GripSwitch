@@ -99,6 +99,7 @@ namespace GripSwitch
 		Slots                   g_slots;
 		std::atomic<RE::FormID> g_armed{ 0 };
 		RE::FormID              g_tracked{ 0 };
+		std::atomic<std::int32_t> g_trackedTwoHandType{ 0 };
 		std::atomic<std::int8_t> g_oarOneHandType{ 0 };
 		std::atomic<float>      g_swingSpeedScale{ 1.0f };
 		std::atomic<std::uint64_t> g_sheathSeq{ 0 };
@@ -692,6 +693,7 @@ namespace GripSwitch
 			g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
 			++g_autoRevertSeq;
 			g_oarOneHandType.store(0, std::memory_order_release);
+			g_trackedTwoHandType.store(0, std::memory_order_release);
 			g_swingSpeedScale.store(1.0f, std::memory_order_release);
 			++g_sheathSeq;
 			auto* prevWeap = a_weap ? a_weap : (id ? RE::TESForm::LookupByID<RE::TESObjectWEAP>(id) : nullptr);
@@ -719,6 +721,7 @@ namespace GripSwitch
 			g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
 			++g_autoRevertSeq;
 			g_oarOneHandType.store(0, std::memory_order_release);
+			g_trackedTwoHandType.store(0, std::memory_order_release);
 			g_swingSpeedScale.store(1.0f, std::memory_order_release);
 			++g_sheathSeq;
 			auto* prevWeap = id ? RE::TESForm::LookupByID<RE::TESObjectWEAP>(id) : nullptr;
@@ -902,6 +905,7 @@ namespace GripSwitch
 
 			const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
 			const auto oneHandInt = static_cast<std::int32_t>(OneHandAnimType(weap));
+			g_trackedTwoHandType.store(twoHand, std::memory_order_release);
 			g_oarOneHandType.store(static_cast<std::int8_t>(oneHandInt), std::memory_order_release);
 			g_swingSpeedScale.store(OneHandSpeedScale(weap), std::memory_order_release);
 
@@ -1406,6 +1410,7 @@ namespace GripSwitch
 							g_tracked = weap->GetFormID();
 							g_autoSwitched = isAutoLeft;
 							g_oarOneHandType.store(static_cast<std::int8_t>(directOneHandType), std::memory_order_release);
+							g_trackedTwoHandType.store(static_cast<std::int32_t>(weap->weaponData.animationType.get()), std::memory_order_release);
 							g_swingSpeedScale.store(OneHandSpeedScale(weap), std::memory_order_release);
 							const auto ws = a_actor->AsActorState()->GetWeaponState();
 							directBackDraw = !Settings::Get().sheathOnHip &&
@@ -1461,6 +1466,7 @@ namespace GripSwitch
 					g_tracked = 0;
 					g_autoSwitched = false;
 					g_oarOneHandType.store(0, std::memory_order_release);
+					g_trackedTwoHandType.store(0, std::memory_order_release);
 					g_swingSpeedScale.store(1.0f, std::memory_order_release);
 					a_actor->SetGraphVariableInt("iGripSwitchMode", 0);
 				}
@@ -1980,7 +1986,8 @@ namespace GripSwitch
 			if (g_tracked && g_slots.ready()) {
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
-				if (player && weap && player->GetEquippedObject(false) == weap) {
+				if (player && weap && player->GetEquippedObject(false) == weap &&
+					player->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn) {
 					scopedWeap = weap;
 					savedAnimType = weap->weaponData.animationType.get();
 					savedSlot = weap->GetEquipSlot();
@@ -2025,10 +2032,13 @@ namespace GripSwitch
 					auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
 					const auto ws = player ? player->AsActorState()->GetWeaponState() : RE::WEAPON_STATE::kSheathed;
 					const bool validState = isSheatheEvt
-						? (ws == RE::WEAPON_STATE::kDrawn)
+						? (ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kWantToSheathe)
 						: (ws == RE::WEAPON_STATE::kSheathed || ws == RE::WEAPON_STATE::kWantToDraw);
 					if (player && weap && player->GetEquippedObject(false) == weap && validState) {
-						const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
+						const auto cached2H = g_trackedTwoHandType.load(std::memory_order_acquire);
+						const auto twoHand = (cached2H == 5 || cached2H == 6)
+							? cached2H
+							: static_cast<std::int32_t>(weap->weaponData.animationType.get());
 						const auto weapId = weap->GetFormID();
 						g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 1500, std::memory_order_release);
 						player->SetGraphVariableInt("iGripSwitchMode", 0);
@@ -2078,7 +2088,12 @@ namespace GripSwitch
 			if (oneHand != 0 && a_this && (a_name == "iRightHandType" || a_name == "iRightHandEquipped")) {
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				if (player && a_this->holder == player && (a_val == 5 || a_val == 6)) {
-					if (::GetTickCount64() >= g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire)) {
+					const auto allowUntil = g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire);
+					const auto ws = player->AsActorState()->GetWeaponState();
+					const bool inTransition = (allowUntil != 0) &&
+						(ws == RE::WEAPON_STATE::kWantToDraw || ws == RE::WEAPON_STATE::kDrawing ||
+						 ws == RE::WEAPON_STATE::kWantToSheathe || ws == RE::WEAPON_STATE::kSheathing);
+					if (!inTransition && ::GetTickCount64() >= allowUntil) {
 						a_val = oneHand;
 					}
 				}
