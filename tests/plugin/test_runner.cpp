@@ -38,6 +38,7 @@ namespace GripSwitchTests
 		constexpr RE::FormID kHealingSpell = 0x00012FCC;   // Healing
 		constexpr RE::FormID kBoundBattleaxeSpell = 0x000211EC;
 		constexpr RE::FormID kBoundSwordSpell = 0x000211EB;
+		constexpr RE::FormID kBoundBattleaxe = 0x00058F5E;
 
 		struct RunConfig
 		{
@@ -284,6 +285,7 @@ namespace GripSwitchTests
 			int                        boundEffectCount{ 0 };
 			int                        boundInventoryCount{ 0 };
 			float                      weaponSpeedMult{ 0.0f };
+			float                      leftWeaponSpeedMult{ 0.0f };
 			float                      speed{ 0.0f };
 			GripSwitchIPC::TestState   modState{};
 			GraphSnapshot              graph3P;
@@ -417,6 +419,7 @@ namespace GripSwitchTests
 					}
 				}
 				s.weaponSpeedMult = player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kWeaponSpeedMult);
+				s.leftWeaponSpeedMult = player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kLeftWeaponSpeedMultiply);
 				player->GetGraphVariableFloat("Speed", s.speed);
 				s.modState = QueryModStateOnGameThread();
 
@@ -437,10 +440,10 @@ namespace GripSwitchTests
 
 		// --- Engine action drivers ---
 
-		void SetSettings(bool a_remember, bool a_autoGrip, bool a_sheathOnHip)
+		void SetSettings(bool a_remember, bool a_autoGrip, bool a_sheathOnHip, bool a_allowLeftHand2H = true)
 		{
 			RunOnGameThread([=] {
-				GripSwitchIPC::TestSettings s{ a_remember, a_autoGrip, a_sheathOnHip };
+				GripSwitchIPC::TestSettings s{ a_remember, a_autoGrip, a_sheathOnHip, a_allowLeftHand2H };
 				if (auto* msg = SKSE::GetMessagingInterface()) {
 					msg->Dispatch(GripSwitchIPC::kSetSettings, &s, sizeof(s), GripSwitchIPC::kPluginName);
 				}
@@ -906,6 +909,7 @@ namespace GripSwitchTests
 							a_when + ": 3P torch model missing from Torch/SHIELD bone");
 					} else if (a_st.leftIsWeapon) {
 						Check(a_st.bones3P.shield > 0, a_when + ": 3P left-hand weapon model missing from SHIELD bone");
+						Check(a_st.bones1P.shield > 0, a_when + ": 1P left-hand weapon model missing from SHIELD bone");
 					}
 				} else if (a_st.weaponState == 0) {
 					Check(a_st.bones3P.weaponHand == 0,
@@ -1048,6 +1052,148 @@ namespace GripSwitchTests
 				}
 				Check(sawSwing, a_when + ": left swing never reached weaponLeftSwing/HitFrame");
 				Check(sawStop, a_when + ": left swing never reached attackStop");
+			}
+			void CheckCanSwingLeftButton(const std::string& a_when)
+			{
+				for (int w = 0; w < 30; ++w) {
+					bool idle = true;
+					RunOnGameThread([&] {
+						auto* p = RE::PlayerCharacter::GetSingleton();
+						idle = !p || p->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone;
+					});
+					if (idle) break;
+					SleepMs(50);
+				}
+				CheckRenderedModels(CaptureState(), a_when + " [pre-left-btn-swing]");
+				const auto mark = EventMark();
+				auto sendLeft = [](float a_val, float a_held) {
+					RunOnGameThread([a_val, a_held] {
+						auto* pc = RE::PlayerControls::GetSingleton();
+						auto* abh = pc ? pc->attackBlockHandler : nullptr;
+						auto* ue = RE::UserEvents::GetSingleton();
+						if (!abh || !ue) return;
+						if (auto* ev = RE::ButtonEvent::Create(
+								RE::INPUT_DEVICE::kMouse, ue->leftAttack, 1, a_val, a_held)) {
+							if (abh->CanProcess(ev)) {
+								abh->UpdateHeldStateActive(ev);
+								abh->ProcessButton(ev, &pc->data);
+							}
+							delete ev;
+						}
+					});
+				};
+				sendLeft(1.0f, 0.0f);
+				SleepMs(30);
+				sendLeft(1.0f, 0.03f);
+				SleepMs(40);
+				sendLeft(1.0f, 0.07f);
+				SleepMs(40);
+				sendLeft(1.0f, 0.11f);
+				SleepMs(30);
+				sendLeft(0.0f, 0.14f);
+
+				bool sawSwing = false;
+				bool sawStop = false;
+				bool sawBlock = false;
+				const auto deadline = NowMs() + 3000;
+				while (NowMs() < deadline) {
+					SleepMs(50);
+					auto evs = GetEventsSnapshot();
+					sawSwing = false;
+					sawStop = false;
+					sawBlock = false;
+					for (std::size_t i = mark; i < evs.size(); ++i) {
+						if (evs[i].tag == "weaponLeftSwing" || evs[i].tag == "HitFrame") {
+							sawSwing = true;
+						}
+						if (evs[i].tag == "blockStartOut") {
+							sawBlock = true;
+						}
+						if (sawSwing && evs[i].tag == "attackStop") {
+							sawStop = true;
+						}
+					}
+					if (sawSwing && sawStop) {
+						break;
+					}
+				}
+				Check(!sawBlock, a_when + ": RMB triggered blockStartOut instead of left-hand 2H swing");
+				Check(sawSwing, a_when + ": RMB left-hand 2H swing never reached weaponLeftSwing/HitFrame");
+				Check(sawStop, a_when + ": RMB left-hand 2H swing never reached attackStop");
+				CheckRenderedModels(CaptureState(), a_when + " [post-left-btn-swing]");
+			}
+
+			void CheckCanDualAttackButton(const std::string& a_when)
+			{
+				for (int w = 0; w < 30; ++w) {
+					bool idle = true;
+					RunOnGameThread([&] {
+						auto* p = RE::PlayerCharacter::GetSingleton();
+						idle = !p || p->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone;
+					});
+					if (idle) break;
+					SleepMs(50);
+				}
+				SleepMs(150);
+				CheckRenderedModels(CaptureState(), a_when + " [pre-dual-attack]");
+				const auto mark = EventMark();
+				auto sendBoth = [](float a_val, float a_held) {
+					RunOnGameThread([a_val, a_held] {
+						auto* pc = RE::PlayerControls::GetSingleton();
+						auto* abh = pc ? pc->attackBlockHandler : nullptr;
+						auto* ue = RE::UserEvents::GetSingleton();
+						if (!abh || !ue) return;
+						if (auto* evR = RE::ButtonEvent::Create(
+								RE::INPUT_DEVICE::kMouse, ue->rightAttack, 0, a_val, a_held)) {
+							if (abh->CanProcess(evR)) {
+								abh->UpdateHeldStateActive(evR);
+								abh->ProcessButton(evR, &pc->data);
+							}
+							delete evR;
+						}
+						if (auto* evL = RE::ButtonEvent::Create(
+								RE::INPUT_DEVICE::kMouse, ue->leftAttack, 1, a_val, a_held)) {
+							if (abh->CanProcess(evL)) {
+								abh->UpdateHeldStateActive(evL);
+								abh->ProcessButton(evL, &pc->data);
+							}
+							delete evL;
+						}
+					});
+				};
+				sendBoth(1.0f, 0.0f);
+				SleepMs(30);
+				sendBoth(1.0f, 0.03f);
+				SleepMs(40);
+				sendBoth(1.0f, 0.07f);
+				SleepMs(40);
+				sendBoth(1.0f, 0.11f);
+				SleepMs(30);
+				sendBoth(0.0f, 0.14f);
+
+				bool sawSwing = false;
+				bool sawStop = false;
+				const auto deadline = NowMs() + 3500;
+				while (NowMs() < deadline) {
+					SleepMs(50);
+					auto evs = GetEventsSnapshot();
+					sawSwing = false;
+					sawStop = false;
+					for (std::size_t i = mark; i < evs.size(); ++i) {
+						if (evs[i].tag == "weaponSwing" || evs[i].tag == "weaponLeftSwing" || evs[i].tag == "HitFrame") {
+							sawSwing = true;
+						}
+						if (sawSwing && evs[i].tag == "attackStop") {
+							sawStop = true;
+						}
+					}
+					if (sawSwing && sawStop) {
+						break;
+					}
+				}
+				Check(sawSwing, a_when + ": dual attack never reached weaponSwing/weaponLeftSwing/HitFrame");
+				Check(sawStop, a_when + ": dual attack never reached attackStop");
+				CheckRenderedModels(CaptureState(), a_when + " [post-dual-attack]");
 			}
 
 			void CheckCanCastSpell(const std::string& a_when, bool a_leftHand)
@@ -3019,6 +3165,426 @@ namespace GripSwitchTests
 					t.Check(stDrawn.graph3P.mode == 1, pfx + ": expected 1H mode=1 after single draw");
 				}
 			} });
+			suite.push_back({ "34_left_hand_2h_loadouts", [](TestContext& t) {
+				// A. Fist (R) + 2H Warhammer (L)
+				{
+					ResetPlayerClean();
+					SetSettings(false, true, false);
+					EquipItem(kIronWarhammer, kLeftHandSlot);
+					SleepMs(300);
+					DrawAndWait(true);
+					SleepMs(350);
+
+					auto st = CaptureState();
+					t.Check(st.rightForm == 0, "Fist+2H(L): expected empty right hand");
+					t.Check(st.leftForm == kIronWarhammer, "Fist+2H(L): expected Iron Warhammer in left hand");
+					t.Check(st.graph3P.rt == 0 && st.graph1P.rt == 0, "Fist+2H(L): expected rt=0 in 3P/1P");
+					t.Check(st.graph3P.lt == 4 && st.graph1P.lt == 4,
+						"Fist+2H(L): expected lt=4 (1H mace remap) in 3P/1P, got 3P=" +
+						std::to_string(st.graph3P.lt) + " 1P=" + std::to_string(st.graph1P.lt));
+					t.Check(st.leftWeaponSpeedMult > 0.1f && st.leftWeaponSpeedMult < 0.99f,
+						"Fist+2H(L): expected scaled leftWeaponSpeedMult < 0.99, got " +
+						std::to_string(st.leftWeaponSpeedMult));
+					t.CheckRenderedModels(st, "Fist+2H(L)");
+					t.CheckCanSwing("Fist+2H(L) right fist", false);
+					t.CheckCanSwingLeftButton("Fist+2H(L) left 2H");
+
+					DrawAndWait(false);
+					SleepMs(300);
+					DrawAndWait(true);
+					SleepMs(350);
+					auto stRedraw = CaptureState();
+					t.Check(stRedraw.graph3P.lt == 4 && stRedraw.graph1P.lt == 4,
+						"Fist+2H(L) redraw: expected lt=4 in 3P/1P");
+					t.CheckRenderedModels(stRedraw, "Fist+2H(L) redraw");
+
+					UnequipItemAndWait(kIronWarhammer, kLeftHandSlot);
+					SleepMs(300);
+					auto stAfter = CaptureState();
+					t.Check(stAfter.leftForm == 0, "Fist+2H(L) unequip: left hand still occupied");
+					t.Check(stAfter.leftWeaponSpeedMult >= 0.99f || stAfter.leftWeaponSpeedMult == 0.0f,
+						"Fist+2H(L) unequip: leftWeaponSpeedMult not restored");
+				}
+
+				// B. 1H Sword (R) + 2H Warhammer (L)
+				{
+					ResetPlayerClean();
+					SetSettings(false, true, false);
+					EquipItem(kIronSword, kRightHandSlot);
+					SleepMs(200);
+					EquipItem(kIronWarhammer, kLeftHandSlot);
+					SleepMs(300);
+					DrawAndWait(true);
+					SleepMs(350);
+
+					auto st = CaptureState();
+					t.Check(st.rightForm == kIronSword && st.leftForm == kIronWarhammer,
+						"1H+2H(L): expected Iron Sword (R) + Iron Warhammer (L)");
+					t.Check(st.graph3P.rt == 1 && st.graph1P.rt == 1, "1H+2H(L): expected rt=1");
+					t.Check(st.graph3P.lt == 4 && st.graph1P.lt == 4,
+						"1H+2H(L): expected lt=4 in 3P/1P, got 3P=" +
+						std::to_string(st.graph3P.lt) + " 1P=" + std::to_string(st.graph1P.lt));
+					t.Check(st.leftWeaponSpeedMult > 0.1f && st.leftWeaponSpeedMult < 0.99f,
+						"1H+2H(L): expected scaled leftWeaponSpeedMult < 0.99");
+					t.CheckNoH2H(st, "1H+2H(L)");
+					t.CheckRenderedModels(st, "1H+2H(L)");
+					t.CheckCanSwing("1H+2H(L) right 1H", true);
+					t.CheckCanSwingLeftButton("1H+2H(L) left 2H");
+					t.CheckCanDualAttackButton("1H+2H(L) dual");
+				}
+
+				// C. Flames Spell (R) + 2H Warhammer (L)
+				{
+					ResetPlayerClean();
+					SetSettings(false, true, false);
+					EquipSpell(kFlamesSpell, kRightHandSlot);
+					SleepMs(200);
+					EquipItem(kIronWarhammer, kLeftHandSlot);
+					SleepMs(300);
+					DrawAndWait(true);
+					SleepMs(350);
+
+					auto st = CaptureState();
+					t.Check(st.rightForm == kFlamesSpell && st.leftForm == kIronWarhammer,
+						"Spell+2H(L): expected Flames (R) + Iron Warhammer (L)");
+					t.Check(st.graph3P.rt == 9 && st.graph1P.rt == 9, "Spell+2H(L): expected rt=9");
+					t.Check(st.graph3P.lt == 4 && st.graph1P.lt == 4,
+						"Spell+2H(L): expected lt=4 in 3P/1P, got 3P=" +
+						std::to_string(st.graph3P.lt) + " 1P=" + std::to_string(st.graph1P.lt));
+					t.CheckRenderedModels(st, "Spell+2H(L)");
+					t.CheckCanCastSpell("Spell+2H(L) right flames", false);
+					t.CheckCanSwingLeftButton("Spell+2H(L) left 2H");
+					// Verify unbound left-hand standing/directional power attack plays at scaled 2H speed (not hardcoded 1.0x)
+					{
+						for (int w = 0; w < 30; ++w) {
+							bool idle = true;
+							RunOnGameThread([&] {
+								auto* p = RE::PlayerCharacter::GetSingleton();
+								idle = !p || p->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone;
+							});
+							if (idle) break;
+							SleepMs(50);
+						}
+						const auto mark = EventMark();
+						auto sendLeft = [](float a_val, float a_held) {
+							RunOnGameThread([a_val, a_held] {
+								auto* pc = RE::PlayerControls::GetSingleton();
+								auto* abh = pc ? pc->attackBlockHandler : nullptr;
+								auto* ue = RE::UserEvents::GetSingleton();
+								if (!abh || !ue) return;
+								if (auto* ev = RE::ButtonEvent::Create(
+										RE::INPUT_DEVICE::kMouse, ue->leftAttack, 1, a_val, a_held)) {
+									if (abh->CanProcess(ev)) {
+										abh->UpdateHeldStateActive(ev);
+										abh->ProcessButton(ev, &pc->data);
+									}
+									delete ev;
+								}
+							});
+						};
+						sendLeft(1.0f, 0.0f);
+						SleepMs(120);
+						sendLeft(1.0f, 0.12f);
+						SleepMs(150);
+						sendLeft(1.0f, 0.27f);
+						SleepMs(130);
+						sendLeft(1.0f, 0.40f);
+						SleepMs(60);
+						sendLeft(0.0f, 0.46f);
+
+						float sampledPowerClipSpeed = 0.0f;
+						std::string sampledPowerClipName;
+						bool sawPowerStop = false;
+						const auto deadline = NowMs() + 4500;
+						while (NowMs() < deadline) {
+							SleepMs(30);
+							RunOnGameThread([&] {
+								auto* p = RE::PlayerCharacter::GetSingleton();
+								if (!p) return;
+								RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+								if (!p->GetAnimationGraphManager(mgr) || !mgr) return;
+								const auto idx = mgr->GetRuntimeData().activeGraph;
+								if (idx >= mgr->graphs.size() || !mgr->graphs[idx]) return;
+								auto* bg = mgr->graphs[idx]->behaviorGraph;
+								if (!bg || !bg->activeNodes) return;
+								for (auto& ni : *bg->activeNodes) {
+									auto* node = ni.nodeClone;
+									if (!node) continue;
+									auto* clip = skyrim_cast<RE::hkbClipGenerator*>(node);
+									if (!clip || !clip->animationName.c_str()) continue;
+									std::string an = clip->animationName.c_str();
+									if (an.find("AttackPower") != std::string::npos ||
+										an.find("BlockBashPower") != std::string::npos) {
+										sampledPowerClipSpeed = clip->playbackSpeed;
+										sampledPowerClipName = an;
+									}
+								}
+							});
+							auto evs = GetEventsSnapshot();
+							for (std::size_t i = mark; i < evs.size(); ++i) {
+								if (evs[i].tag == "PowerAttackStop" || evs[i].tag == "attackStop") {
+									sawPowerStop = true;
+								}
+							}
+							if (sawPowerStop && sampledPowerClipSpeed > 0.0f) break;
+						}
+						t.Check(sawPowerStop, "Spell+2H(L) left power attack: expected PowerAttackStop/attackStop");
+						t.Check(sampledPowerClipSpeed > 0.0f && sampledPowerClipSpeed < 0.75f,
+							"Spell+2H(L) left power attack: expected scaled 2H playbackSpeed < 0.75, got " +
+							std::to_string(sampledPowerClipSpeed) + " on clip '" + sampledPowerClipName + "'");
+					}
+				}
+			} });
+
+			suite.push_back({ "35_dual_wield_2h_and_auto_grip", [](TestContext& t) {
+				// A. Auto-grip 2H Warhammer (R) + 2H Greatsword (L)
+				ResetPlayerClean();
+				SetSettings(false, true, false);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+				SleepMs(250);
+
+				auto st2H = CaptureState();
+				t.Check(st2H.graph3P.rt == 6 && st2H.graph3P.mode == 0,
+					"Dual2H setup: expected initial 2H grip (rt=6, mode=0)");
+
+				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
+				SleepMs(400);
+
+				auto stDual = CaptureState();
+				t.Check(stDual.rightForm == kIronWarhammer && stDual.leftForm == kIronGreatsword,
+					"Dual2H: expected Warhammer (R) + Greatsword (L)");
+				t.Check(stDual.graph3P.rt == 4 && stDual.graph1P.rt == 4,
+					"Dual2H: expected right rt=4 in 3P/1P");
+				t.Check(stDual.graph3P.lt == 1 && stDual.graph1P.lt == 1,
+					"Dual2H: expected left lt=1 (1H sword remap) in 3P/1P, got 3P=" +
+					std::to_string(stDual.graph3P.lt) + " 1P=" + std::to_string(stDual.graph1P.lt));
+				t.Check(stDual.graph3P.mode == 1 && stDual.graph1P.mode == 1,
+					"Dual2H: expected mode=1 in 3P/1P");
+				t.Check(stDual.weaponSpeedMult > 0.1f && stDual.weaponSpeedMult < 0.99f,
+					"Dual2H: expected right weaponSpeedMult < 0.99");
+				t.Check(stDual.leftWeaponSpeedMult > 0.1f && stDual.leftWeaponSpeedMult < 0.99f,
+					"Dual2H: expected leftWeaponSpeedMult < 0.99");
+				t.CheckNoH2H(stDual, "Dual2H");
+				t.CheckRenderedModels(stDual, "Dual2H");
+				t.CheckCanSwing("Dual2H right warhammer", true);
+				t.CheckCanSwingLeftButton("Dual2H left greatsword");
+				t.CheckCanDualAttackButton("Dual2H dual attack");
+
+				// B. Sheathe and back-draw with bSheathOnHip=false
+				DrawAndWait(false);
+				SleepMs(400);
+				auto stSheathed = CaptureState();
+				t.Check(stSheathed.bones3P.weaponBack > 0, "Dual2H sheathed: right Warhammer missing from WeaponBack");
+				t.CheckRenderedModels(stSheathed, "Dual2H sheathed");
+
+				const auto drawMark = EventMark();
+				DrawAndWait(true);
+				SleepMs(400);
+				auto evs = GetEventsSnapshot();
+				std::int32_t drawRt = -1;
+				for (std::size_t i = drawMark; i < evs.size(); ++i) {
+					if (evs[i].tag == "BeginWeaponDraw") {
+						drawRt = evs[i].rt;
+						break;
+					}
+				}
+				t.Check(drawRt == 5 || drawRt == 6,
+					"Dual2H back-draw: expected 2H back-draw BeginWeaponDraw rt=5/6, got " + std::to_string(drawRt));
+				auto stRedraw = CaptureState();
+				t.Check(stRedraw.graph3P.rt == 4 && stRedraw.graph3P.lt == 1 && stRedraw.graph3P.mode == 1,
+					"Dual2H redraw: expected rt=4, lt=1, mode=1");
+				t.CheckNoH2H(stRedraw, "Dual2H redraw");
+				t.CheckRenderedModels(stRedraw, "Dual2H redraw");
+				t.CheckCanSwing("Dual2H redraw right", false);
+				t.CheckCanSwingLeftButton("Dual2H redraw left");
+
+				// C. Unequip left 2H -> auto-revert right 2H back to 2H grip
+				UnequipItemAndWait(kIronGreatsword, kLeftHandSlot);
+				SleepMs(600);
+				auto stRev = CaptureState();
+				t.Check(stRev.rightForm == kIronWarhammer && stRev.leftForm == kIronWarhammer,
+					"Dual2H unequip left: expected Warhammer in 2H (both hands)");
+				t.Check(stRev.graph3P.rt == 6 && stRev.graph3P.lt == 6 && stRev.graph3P.mode == 0,
+					"Dual2H unequip left: expected auto-revert to 2H (rt=6, lt=6, mode=0)");
+				t.CheckNoH2H(stRev, "Dual2H auto-revert");
+				t.CheckRenderedModels(stRev, "Dual2H auto-revert");
+				t.CheckCanSwing("Dual2H auto-revert 2H swing", false);
+				t.CheckCanBlock("Dual2H auto-revert 2H block");
+
+				// D. Unequip right 2H while dual-wielding -> Fist (R) + 2H (L)
+				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
+				SleepMs(400);
+				UnequipItemAndWait(kIronWarhammer, kRightHandSlot);
+				SleepMs(400);
+				auto stFistLeft = CaptureState();
+				t.Check(stFistLeft.rightForm == 0 && stFistLeft.leftForm == kIronGreatsword,
+					"Dual2H unequip right: expected Fist (R) + Greatsword (L)");
+				t.Check(stFistLeft.graph3P.rt == 0 && stFistLeft.graph3P.lt == 1,
+					"Dual2H unequip right: expected rt=0, lt=1");
+				t.CheckRenderedModels(stFistLeft, "Dual2H unequip right");
+				t.CheckCanSwingLeftButton("Dual2H unequip right left swing");
+
+				// E. Manual toggle (G) while dual-wielding -> unequips left 2H, reverts right 2H
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				SleepMs(400);
+				auto stBeforeToggle = CaptureState();
+				t.Check(stBeforeToggle.rightForm == kIronWarhammer && stBeforeToggle.leftForm == kIronGreatsword,
+					"Dual2H re-equip right: expected Warhammer (R) + Greatsword (L)");
+				ToggleGrip();
+				SleepMs(1000);
+				auto stToggled = CaptureState();
+				t.Check(stToggled.rightForm == kIronWarhammer && stToggled.leftForm == kIronWarhammer,
+					"Dual2H manual G toggle: expected left 2H unequipped and Warhammer in 2H");
+				t.Check(stToggled.graph3P.rt == 6 && stToggled.graph3P.lt == 6 && stToggled.graph3P.mode == 0,
+					"Dual2H manual G toggle: expected 2H grip (rt=6, lt=6, mode=0)");
+				t.CheckCanSwing("Dual2H manual G toggle swing", false);
+				t.CheckCanBlock("Dual2H manual G toggle block");
+			} });
+
+			suite.push_back({ "36_bound_2h_running_equip_left_2h", [](TestContext& t) {
+				// Summon Bound Battleaxe (2H), run continuously, equip 2H Warhammer in left hand ->
+				// auto-grip must switch to 1H locomotion promptly with no lingering 2H run clip.
+				ResetPlayerClean();
+				SetSettings(false, true, false);
+				CastBoundSpell(kBoundBattleaxeSpell, false);
+				SleepMs(300);
+
+				auto stInit = CaptureState();
+				t.Check(stInit.rightForm == kBoundBattleaxe && stInit.graph3P.mode == 0,
+					"Bound2H+RunLH2H init: expected Bound Battleaxe in 2H mode");
+
+				for (int cycle = 0; cycle < 2; ++cycle) {
+					const std::string pfx = "Bound2H+RunLH2H cycle " + std::to_string(cycle + 1);
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(250);
+					EquipItem(kIronWarhammer, kLeftHandSlot);
+					SleepMs(600);
+					auto stRun = CaptureState();
+					SetMoveVec(0.0f, 0.0f, true);
+
+					t.Check(stRun.rightForm == kBoundBattleaxe && stRun.leftForm == kIronWarhammer,
+						pfx + ": expected Bound Battleaxe (R) + Iron Warhammer (L)");
+					t.Check(stRun.graph3P.rt == 3 && stRun.graph3P.lt == 4 && stRun.graph3P.mode == 1,
+						pfx + ": expected rt=3, lt=4, mode=1, got rt=" + std::to_string(stRun.graph3P.rt) +
+						" lt=" + std::to_string(stRun.graph3P.lt) + " mode=" + std::to_string(stRun.graph3P.mode));
+					t.Check(stRun.speed > 40.0f,
+						pfx + ": expected running Speed>40, got " + std::to_string(stRun.speed));
+					t.Check(!ClipsContainAny(stRun.graph3P.clips, { "2hm_", "2hw_", "2hc_" }),
+						pfx + ": 2H locomotion/hold clip still active while running after equipping left-hand 2H");
+					t.CheckNoH2H(stRun, pfx);
+					t.CheckRenderedModels(stRun, pfx);
+
+					t.CheckCanSwing(pfx + " right bound", true);
+					t.CheckCanSwingLeftButton(pfx + " left warhammer");
+
+					// Unequip left Warhammer while running -> auto-revert back to 2H
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(200);
+					UnequipItem(kIronWarhammer, kLeftHandSlot);
+					SleepMs(650);
+					auto stRev = CaptureState();
+					SetMoveVec(0.0f, 0.0f, true);
+					t.Check(stRev.rightForm == kBoundBattleaxe && stRev.leftForm == kBoundBattleaxe && stRev.graph3P.mode == 0,
+						pfx + " revert: expected Bound Battleaxe back in 2H mode");
+					t.Check(!ClipsContainAny(stRev.graph3P.clips, { "1hm_walk", "1hm_run" }),
+						pfx + " revert: 1H locomotion clip still active while running after auto-revert to 2H");
+				}
+			} });
+			suite.push_back({ "37_lh2h_toggle_same_form_sheath", [](TestContext& t) {
+				// A. Toggle OFF: allowLeftHand2H=false must not allow 2H in left hand.
+				ResetPlayerClean();
+				SetSettings(false, true, false, false);
+				EquipItem(kIronWarhammer, kLeftHandSlot);
+				SleepMs(300);
+				DrawAndWait(true);
+				SleepMs(300);
+				auto stOff = CaptureState();
+				t.Check(stOff.modState.leftTracked == 0 && stOff.graph3P.mode == 0,
+					"LH2H toggle OFF: expected leftTracked=0 and 2H mode=0, got leftTracked=" +
+					std::to_string(stOff.modState.leftTracked) + " mode=" + std::to_string(stOff.graph3P.mode));
+
+				// B. Same-FormID dual-wield (2x Iron Warhammer): ensure 2 copies in inventory.
+				ResetPlayerClean();
+				SetSettings(false, true, false, true);
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* wh = RE::TESForm::LookupByID<RE::TESBoundObject>(kIronWarhammer);
+					if (player && wh) {
+						auto counts = player->GetInventoryCounts([wh](RE::TESBoundObject& a_item) {
+							return &a_item == wh;
+						});
+						auto it = counts.find(wh);
+						const int have = it != counts.end() ? it->second : 0;
+						if (have < 2) {
+							player->AddObjectToContainer(wh, nullptr, 2 - have, nullptr);
+						}
+					}
+				});
+				SleepMs(150);
+				EquipItem(kIronWarhammer, kBothHandsSlot);
+				SleepMs(250);
+				DrawAndWait(true);
+				EquipItem(kIronWarhammer, kLeftHandSlot);
+				SleepMs(450);
+				auto stSame = CaptureState();
+				t.Check(stSame.rightForm == kIronWarhammer && stSame.leftForm == kIronWarhammer &&
+				        stSame.graph3P.mode == 1 && stSame.modState.leftTracked == kIronWarhammer,
+					"Same-FormID dual 2H: expected 2x Iron Warhammer in 1H mode with leftTracked set");
+				t.CheckRenderedModels(stSame, "Same-FormID dual 2H");
+				t.CheckCanSwing("Same-FormID dual 2H right", true);
+				t.CheckCanSwingLeftButton("Same-FormID dual 2H left");
+				t.CheckCanDualAttackButton("Same-FormID dual 2H dual");
+
+				// Unequip left copy -> must auto-revert right copy to 2H cleanly.
+				UnequipItem(kIronWarhammer, kLeftHandSlot);
+				SleepMs(550);
+				auto stRev = CaptureState();
+				t.Check(stRev.rightForm == kIronWarhammer && stRev.graph3P.mode == 0 && stRev.modState.leftTracked == 0,
+					"Same-FormID dual 2H unequip left: expected right Warhammer reverted to 2H mode=0, leftTracked=0");
+				t.CheckCanSwing("Same-FormID dual 2H revert swing", false);
+				t.CheckCanBlock("Same-FormID dual 2H revert block");
+
+				// Re-equip 2nd copy in left, then manual G toggle -> must revert to 2H cleanly.
+				EquipItem(kIronWarhammer, kLeftHandSlot);
+				SleepMs(450);
+				ToggleGrip();
+				SleepMs(550);
+				auto stTog = CaptureState();
+				t.Check(stTog.rightForm == kIronWarhammer && stTog.graph3P.mode == 0 && stTog.modState.leftTracked == 0,
+					"Same-FormID dual 2H manual G: expected reverted to 2H mode=0, leftTracked=0");
+				t.CheckCanSwing("Same-FormID dual 2H manual G swing", false);
+				t.CheckCanBlock("Same-FormID dual 2H manual G block");
+
+				// C. Left-hand 2H sheathing & unsheathing with sheathOnHip=false and sheathOnHip=true.
+				for (bool hip : { false, true }) {
+					const std::string pfx = std::string("Dual2H sheath hip=") + (hip ? "1" : "0");
+					ResetPlayerClean();
+					SetSettings(false, true, hip, true);
+					EquipItem(kIronWarhammer, kBothHandsSlot);
+					SleepMs(200);
+					DrawAndWait(true);
+					EquipItem(kIronGreatsword, kLeftHandSlot);
+					SleepMs(450);
+
+					DrawAndWait(false);
+					SleepMs(350);
+					auto stSheathed = CaptureState();
+					t.Check(stSheathed.weaponState == 0, pfx + ": expected sheathed ws=0");
+
+					DrawAndWait(true);
+					SleepMs(450);
+					auto stDrawn = CaptureState();
+					t.Check(stDrawn.weaponState == 3 && stDrawn.graph3P.mode == 1 &&
+					        stDrawn.rightForm == kIronWarhammer && stDrawn.leftForm == kIronGreatsword &&
+					        stDrawn.modState.leftTracked == kIronGreatsword,
+						pfx + ": expected drawn dual-2H restored with mode=1 and leftTracked=Greatsword");
+					t.CheckRenderedModels(stDrawn, pfx);
+					t.CheckCanSwing(pfx + " right", true);
+					t.CheckCanSwingLeftButton(pfx + " left");
+				}
+			} });
 
 
 			return suite;
@@ -3128,7 +3694,8 @@ namespace GripSwitchTests
 			for (const auto& tc : baseSuite) {
 				if (tc.name == "15_movement_walk_run_erratic" ||
 					tc.name == "24_locomotion_transitions_static_and_bound" ||
-					tc.name == "32_locomotion_torch_equip_and_re_equip_2h") {
+					tc.name == "32_locomotion_torch_equip_and_re_equip_2h" ||
+					tc.name == "36_bound_2h_running_equip_left_2h") {
 					continue;
 				}
 				runnable.push_back({ tc.name + "_moving", tc.fn, true, false });

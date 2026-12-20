@@ -1,6 +1,6 @@
 [size=5][b]GripSwitch[/b][/size]
 
-SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows players to switch an equipped two-handed weapon (physical or bound) between two-handed and one-handed grips, without sheathing or re-equipping, freeing the left hand for spells, shields, torches, or off-hand weapons.
+SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows players to switch an equipped two-handed weapon (physical or bound) between two-handed and one-handed grips without sheathing or re-equipping, and to wield two-handed weapons in the left hand or dual-wield two-handed weapons, freeing the left hand for spells, shields, torches, or off-hand weapons.
 
 [youtube]EC714w_2API[/youtube]
 
@@ -10,6 +10,7 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [list]
 [*]Rebindable grip toggle hotkey ([font=Courier New]iToggleKey = 34[/font] / [b]G[/b], [font=Courier New]iToggleDevice = 0[/font] / keyboard): supports any keyboard key or mouse button.
 [*]Auto-grip switch ([font=Courier New]bAutoGripSwitch = true[/font], on by default): automatically switches to 1H when equipping a left-hand spell, shield, torch, or off-hand weapon, and reverts to 2H when the left hand is unequipped.
+[*]Left-hand & dual-wield 2H weapons ([font=Courier New]bAllowLeftHand2H = true[/font], on by default): equip physical 2H weapons in the left hand (solo, with a right-hand 1H weapon or spell, or dual-wielding two 2H weapons, including two copies of the same weapon), with full left-hand and dual attacks, auto-grip integration, and SKSE cosave persistence.
 [*]1H sheathing position ([font=Courier New]bSheathOnHip = false[/font], hip sheathing off by default): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable [b]Sheathe 1H grip on hip[/b] ([font=Courier New]bSheathOnHip = true[/font]) to sheathe on the hip with 1H animations.
 [*]Remember weapon grip ([font=Courier New]bRememberWeaponGrip = true[/font], on by default): persists 1H grip per physical weapon across unequip/re-equip and saves via SKSE cosave (bound weapons are excluded).
 [*]On-screen grip notifications ([font=Courier New]bShowNotification = true[/font], on by default) and optional debug logging ([font=Courier New]bDebugLogging = false[/font], off by default).
@@ -20,7 +21,7 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [*]Seamless 2H ↔ 1H grip toggle without sheathing or re-equipping.
 [*]Full left-hand support in 1H mode: spells, off-hand melee weapons (dual-wielding), 1H bound weapons, shields, and torches.
 [*]Zero NPC impact: base weapon records are never persistently modified.
-[*]Preserves original 2H swing speed in 1H grip and supports blocking/bashing with an empty left hand.
+[*]Preserves original 2H swing speed in 1H grip, left-hand 2H, and dual-wield attacks (including standing, side, and backwards power attacks), and supports blocking/bashing with an empty left hand.
 [*]Bound 2H weapon support: cast left-hand spells or block without dispelling, clean recasts, and vanilla sheathe dispel.
 [*]Uses your installed OAR 1H idle and combat animations automatically (player-only).
 [/list]

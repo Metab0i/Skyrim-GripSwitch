@@ -2,7 +2,7 @@
 
 ![GripSwitch](media/thumbnail.latest.jpg)
 
-SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows players to switch an equipped two-handed weapon (physical or bound) between two-handed and one-handed grips, without sheathing or re-equipping, freeing the left hand for spells, shields, torches, or off-hand weapons.
+SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows players to switch an equipped two-handed weapon (physical or bound) between two-handed and one-handed grips without sheathing or re-equipping, and to wield two-handed weapons in the left hand or dual-wield two-handed weapons, freeing the left hand for spells, shields, torches, or off-hand weapons.
 
 [![GripSwitch Demo](https://img.youtube.com/vi/EC714w_2API/hqdefault.jpg)](https://youtu.be/EC714w_2API)
 
@@ -12,6 +12,7 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 
 - **Rebindable grip toggle hotkey** (`iToggleKey = 34` / `G`, `iToggleDevice = 0` / keyboard): supports any keyboard key or mouse button.
 - **Auto-grip switch** (`bAutoGripSwitch = true`, *on by default*): automatically switches a wielded 2H weapon to 1H when equipping a left-hand spell, shield, torch, or 1H weapon (and vice versa), and reverts back to 2H when the left hand is unequipped.
+- **Left-hand & dual-wield 2H weapons** (`bAllowLeftHand2H = true`, *on by default*): equip physical 2H weapons directly in the left hand (solo, with a right-hand 1H weapon or spell, or dual-wielding two 2H weapons, including two copies of the same weapon), with full left-hand and dual attacks, auto-grip integration, and SKSE cosave persistence.
 - **1H sheathing position** (`bSheathOnHip = false`, *hip sheathing off by default*): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable **Sheathe 1H grip on hip** (`bSheathOnHip = true`) to sheathe on the hip with 1H animations.
 - **Remember weapon grip** (`bRememberWeaponGrip = true`, *on by default*): remembers 1H grip per physical weapon across unequip/re-equip and saves/loads via SKSE cosave serialization (bound weapons are excluded).
 - **Notifications & debug logging** (`bShowNotification = true`, `bDebugLogging = false`): toggleable HUD notifications and diagnostic logging (`F4` state dump), all configurable in SKSE Menu Framework or `Data/SKSE/Plugins/GripSwitch.ini` under `[General]`.
@@ -21,7 +22,7 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 - **Seamless 2H ↔ 1H toggle** with no equip/sheathe animation.
 - **Full left-hand support** in 1H mode: equip and cast spells, dual-wield off-hand weapons, summon 1H bound weapons, or use shields/torches while keeping the 2H weapon in the right hand.
 - **Zero NPC impact**: never persistently modifies `TESObjectWEAP` forms, so NPCs sharing the same weapon are unaffected.
-- **Preserved 2H swing speed & 1H blocking**: keeps the weapon's original 2H swing speed in 1H grip and supports blocking/bashing with an empty left hand.
+- **Preserved 2H swing speed & 1H blocking**: keeps the weapon's original 2H swing speed in 1H grip and left-hand/dual-wield attacks (including standing, side, and backwards power attacks) and supports blocking/bashing with an empty left hand.
 - **Bound 2H weapon support**: toggle grip on Bound Battleaxe (and modded `BoundItemEffect` 2H weapons), cast spells or block in 1H mode without dispelling, recast cleanly without stacking effects, and dispel on sheathe.
 - **Modded animation support**: uses your installed OAR 1H weapon idle and combat animations automatically (player-only).
 
@@ -49,6 +50,7 @@ bShowNotification = true
 bRememberWeaponGrip = true
 bAutoGripSwitch = true
 bSheathOnHip = false
+bAllowLeftHand2H = true
 bDebugLogging = false
 ```
 
@@ -61,10 +63,10 @@ When toggling a two-handed weapon to one-handed grip, GripSwitch updates player 
 1. **Behavior graph & sheath node**: sets `iGripSwitchMode = 1` and notifies `GripSwitchEvent` (driven by the included `GripSwitch` Nemesis behavior patch), updates hand graph variables so the weapon stays in the right hand with full 1H idle, locomotion, block, and attack animations, and moves the sheathed weapon node between hip (1H) and back (2H) according to `bSheathOnHip`.
 2. **Player-only hooks (zero NPC impact)**: shifts only the player's `AIProcess::equippedForms` from `BothHands` to `RightHand` and clears `AIProcess::equippedObjects[kLeft]`. Runtime hooks handle the rest strictly for the player:
    - `OpenAnimationReplacer` (`IsEquippedTypeCondition::EvaluateImpl`): reports 1H weapon type for the player so modded OAR 1H animations apply without affecting NPCs.
-   - `PlayerCharacter::ActorValueOwner::GetActorValue` (`kWeaponSpeedMult`): scales swing speed so 2H weapons keep their original 2H swing speed in 1H grip.
+   - `PlayerCharacter::ActorValueOwner::GetActorValue` (`kWeaponSpeedMult` / `kLeftWeaponSpeedMult`) & `hkbClipGenerator::Activate`: scales both normal and unbound power-attack swing speeds so 2H weapons keep their original 2H swing speed in right-hand 1H, left-hand 2H, and dual-wield attacks.
    - `AttackBlockHandler::ProcessButton`: temporarily scopes 1H weapon metadata only for the synchronous input call so blocking and bashing work with an empty left hand.
    - `PlayerCharacter::NotifyAnimationGraph`: when `bSheathOnHip = false`, temporarily switches to 2H graph variables around `Unequip` and `WeapEquip` so 1H-gripped two-handed weapons play full 2H back-sheathe and back-draw animations, then restores 1H variables on `WeaponSheathe` / `WeapEquip_Out`.
-3. **Equip/bound hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject`, `UnequipObject`, and `DoEquipSpell` handle weapon swaps, 2H bound summons, off-hand equips, and optional auto-grip switching (suppressing Skyrim's InventoryMenu right-hand auto-restore and scoping 1H metadata during left-hand equips); a vtable hook on `BoundItemEffect::ProcessEvent` prevents off-hand equips from dispelling a bound 2H weapon while preserving sheathe dispel; SKSE cosave callbacks (`GRPS`) persist remembered per-weapon 1H grip state across saves.
+3. **Equip/bound hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject`, `UnequipObject`, and `DoEquipSpell` handle weapon swaps, left-hand/dual-wield 2H equips, 2H bound summons, off-hand equips, and optional auto-grip switching (suppressing Skyrim's InventoryMenu right-hand auto-restore and scoping 1H metadata during left-hand equips); a vtable hook on `BoundItemEffect::ProcessEvent` prevents off-hand equips from dispelling a bound 2H weapon while preserving sheathe dispel; SKSE cosave callbacks (`GRPS`) persist active right-hand 1H grip, remembered per-weapon 1H grip, and left-hand 2H state across saves.
 
 ### Testing Modality
 
@@ -76,7 +78,7 @@ Because Skyrim behavior-graph and animation bugs rarely reproduce outside the li
   - **Event timeline**: records `BSAnimationGraphEvent` streams (`BeginWeaponDraw`, `weaponDraw`, `BeginWeaponSheathe`, `WeaponSheathe`, `preHitFrame`, `weaponSwing`, `HitFrame`, `attackStop`, `blockStartOut`, `blockStop`) to verify draw/sheathe animation type, detect double-draw cut-offs, verify swing/block completion, and catch infinite swing-restart loops.
   - **3D skeleton & effects**: checks 3P `NiNode` attachments (`WEAPON`, `WeaponBack`, `WeaponMace`/`WeaponAxe`/`WeaponSword`, `SHIELD`, `Torch`) and active bound-weapon magic effects (`boundEffectCount`) to catch invisible/detached weapons, wrong sheath placement, and stacked or prematurely dispelled bound weapons.
   - **Movement injection**: drives `PlayerControls::data.moveInputVec` and `running` on the game thread to test standing, walking, running, and rapid 4-diagonal erratic strafing during swings and unsheathes without needing window focus.
-- **Debugging & regression workflow**: `--filter <substring>` runs isolated tests in under a minute during root-cause debugging, and every failure dumps a full JSON snapshot (graph variables, active 1P/3P clips, bone counts, and recent animation events) alongside `GripSwitch.log`. Once an isolated fix passes, the full 15-test suite runs end-to-end across static and bound 2H weapons, manual and auto-grip, hip and back sheathing, left-hand torch/shield/spell/dagger, 1P/3P, remembered swaps, dual-wield regression, and movement to catch regressions before release.
+- **Debugging & regression workflow**: `--filter <substring>` runs isolated tests in under a minute during root-cause debugging, and every failure dumps a full JSON snapshot (graph variables, active 1P/3P clips, bone counts, and recent animation events) alongside `GripSwitch.log`. Once an isolated fix passes, the full 37-test suite (1P, 3P, and moving) runs end-to-end across static and bound 2H weapons, left-hand and dual-wield 2H loadouts, manual and auto-grip, hip and back sheathing, left-hand torch/shield/spell/dagger, remembered swaps, and movement to catch regressions before release.
 
 ## Building from Source
 

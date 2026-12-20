@@ -20,6 +20,7 @@ namespace GripSwitchIPC
 		bool rememberGrip;
 		bool autoGripSwitch;
 		bool sheathOnHip;
+		bool allowLeftHand2H{ true };
 	};
 
 	struct TestState
@@ -30,5 +31,8 @@ namespace GripSwitchIPC
 		bool          autoSwitched;
 		float         swingSpeedScale;
 		std::uint32_t rememberedCount;
+		std::uint32_t leftTracked;
+		std::int8_t   leftOarOneHandType;
+		float         leftSwingSpeedScale;
 	};
 }
