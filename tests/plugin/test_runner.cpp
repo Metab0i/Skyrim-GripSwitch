@@ -3094,7 +3094,7 @@ namespace GripSwitchTests
 						const auto mark = EventMark();
 						pressAttackButton();
 						const bool drew = WaitForEvent("weaponDraw", 2500, mark);
-						SleepMs(600);
+						SleepMs(1100);
 
 						const std::string pfx = std::string("LMB-draw(") + oh.name + ")";
 						t.Check(drew, pfx + ": weaponDraw did not fire from AttackBlockHandler::ProcessButton");
