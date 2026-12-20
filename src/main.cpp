@@ -716,6 +716,9 @@ namespace GripSwitch
 					}
 				} else if (clipBad) {
 					p->NotifyAnimationGraph(a_expectOneHand ? "GripSwitchTo1H" : "GripSwitchTo2H");
+					if (!a_expectOneHand) {
+						p->NotifyAnimationGraph("WeapOutLeftReplaceForceEquip");
+					}
 					g_suppressMoveStartUntilMs.store(::GetTickCount64() + 220, std::memory_order_release);
 					p->NotifyAnimationGraph("MoveStop");
 					Diag::Trace("loco-refresh: MoveStop + 220ms MoveStart hold for {:08X} (expect1H={}, rem={})",
