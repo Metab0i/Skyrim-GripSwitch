@@ -35,5 +35,7 @@ namespace GripSwitchIPC
 		std::uint32_t leftTracked;
 		std::int8_t   leftOarOneHandType;
 		float         leftSwingSpeedScale;
+		std::uint32_t pendingTasks;      // delayed tasks scheduled but not yet run
+		bool          timingWindowOpen;  // a draw/sheathe/locomotion timing window is still open
 	};
 }

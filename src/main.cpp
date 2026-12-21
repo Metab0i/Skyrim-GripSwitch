@@ -217,11 +217,17 @@ namespace GripSwitch
 			Diag::Trace("{}", a_text);
 		}
 
+		std::atomic<std::uint32_t> g_pendingDelayedTasks{ 0 };
+
 		void AddDelayedTask(int a_ms, std::function<void()> a_fn)
 		{
+			g_pendingDelayedTasks.fetch_add(1, std::memory_order_acq_rel);
 			std::thread([a_ms, fn = std::move(a_fn)] {
 				std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
-				SKSE::GetTaskInterface()->AddTask([fn] { fn(); });
+				SKSE::GetTaskInterface()->AddTask([fn] {
+					fn();
+					g_pendingDelayedTasks.fetch_sub(1, std::memory_order_acq_rel);
+				});
 			}).detach();
 		}
 
@@ -3673,6 +3679,12 @@ namespace GripSwitch
 				st->leftTracked = g_leftTracked;
 				st->leftOarOneHandType = g_leftOarOneHandType.load(std::memory_order_acquire);
 				st->leftSwingSpeedScale = g_leftSwingSpeedScale.load(std::memory_order_acquire);
+				st->pendingTasks = g_pendingDelayedTasks.load(std::memory_order_acquire);
+				const auto now = ::GetTickCount64();
+				st->timingWindowOpen = now < g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) ||
+				                       now < g_boundSheatheDispelUntilMs.load(std::memory_order_acquire) ||
+				                       now < g_suppressMoveStartUntilMs.load(std::memory_order_acquire) ||
+				                       now < g_captureIgnoreUntilMs.load(std::memory_order_acquire);
 			}
 			break;
 		case GripSwitchIPC::kClearRemembered:

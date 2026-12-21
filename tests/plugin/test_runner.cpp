@@ -8,7 +8,9 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <map>
 #include <mutex>
+#include <source_location>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -42,11 +44,14 @@ namespace GripSwitchTests
 
 		struct RunConfig
 		{
-			bool        enabled{ false };
-			std::string saveName;
-			std::string filter;
-			std::string resultsPath{ "Data/SKSE/Plugins/GripSwitchTests.results.json" };
-			bool        exitAfter{ true };
+			bool                     enabled{ false };
+			std::string              saveName;
+			std::string              filter;
+			std::string              tier{ "full" };
+			std::vector<std::string> tests;  // exact run names (--rerun-failed); overrides filter and tier
+			bool                     failFast{ false };
+			std::string              resultsPath{ "Data/SKSE/Plugins/GripSwitchTests.results.json" };
+			bool                     exitAfter{ true };
 		};
 
 		RunConfig             g_cfg;
@@ -104,6 +109,24 @@ namespace GripSwitchTests
 			return out;
 		}
 
+		std::vector<std::string> SplitCsv(std::string_view a_text)
+		{
+			std::vector<std::string> out;
+			std::size_t pos = 0;
+			while (pos <= a_text.size()) {
+				const auto comma = a_text.find(',', pos);
+				const auto tok = a_text.substr(pos, comma == std::string_view::npos ? std::string_view::npos : comma - pos);
+				if (!tok.empty()) {
+					out.emplace_back(tok);
+				}
+				if (comma == std::string_view::npos) {
+					break;
+				}
+				pos = comma + 1;
+			}
+			return out;
+		}
+
 		bool LoadConfig()
 		{
 			std::ifstream f(kConfigPath);
@@ -134,6 +157,12 @@ namespace GripSwitchTests
 					g_cfg.resultsPath = val;
 				} else if (key == "exit_after") {
 					g_cfg.exitAfter = (val != "0" && val != "false");
+				} else if (key == "tier") {
+					g_cfg.tier = val;
+				} else if (key == "tests") {
+					g_cfg.tests = SplitCsv(val);
+				} else if (key == "fail_fast") {
+					g_cfg.failFast = (val == "1" || val == "true");
 				}
 			}
 			return g_cfg.enabled;
@@ -160,9 +189,33 @@ namespace GripSwitchTests
 			return fut.get();
 		}
 
-		void SleepMs(std::uint32_t a_ms)
+		// Where the suite spends its waiting time, by source line (written to results.json).
+		struct WaitSite
+		{
+			std::uint64_t ms{ 0 };
+			std::uint32_t calls{ 0 };
+			std::uint32_t capped{ 0 };  // SettleMs calls that ran to their cap
+		};
+		std::mutex                        g_waitMutex;
+		std::map<std::uint32_t, WaitSite> g_waitSites;
+		std::atomic<std::uint64_t>        g_testWaitMs{ 0 };
+
+		void RecordWait(const std::source_location& a_loc, std::uint64_t a_ms, bool a_capped)
+		{
+			g_testWaitMs.fetch_add(a_ms, std::memory_order_relaxed);
+			std::lock_guard lock(g_waitMutex);
+			auto& site = g_waitSites[a_loc.line()];
+			site.ms += a_ms;
+			++site.calls;
+			if (a_capped) {
+				++site.capped;
+			}
+		}
+
+		void SleepMs(std::uint32_t a_ms, std::source_location a_loc = std::source_location::current())
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
+			RecordWait(a_loc, a_ms, false);
 		}
 
 		class TestAnimSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
@@ -224,21 +277,28 @@ namespace GripSwitchTests
 			return n;
 		}
 
-		bool WaitForEvent(std::string_view a_tag, std::uint32_t a_timeoutMs, std::size_t a_fromIndex = 0)
+		bool WaitForEvent(std::string_view a_tag, std::uint32_t a_timeoutMs, std::size_t a_fromIndex = 0,
+			std::source_location a_loc = std::source_location::current())
 		{
-			const auto deadline = NowMs() + a_timeoutMs;
-			while (NowMs() < deadline) {
+			const auto t0 = NowMs();
+			const auto deadline = t0 + a_timeoutMs;
+			bool       found = false;
+			while (!found && NowMs() < deadline) {
 				{
 					std::lock_guard lock(g_eventMutex);
 					for (std::size_t i = a_fromIndex; i < g_events.size(); ++i) {
 						if (g_events[i].tag == a_tag) {
-							return true;
+							found = true;
+							break;
 						}
 					}
 				}
-				SleepMs(20);
+				if (!found) {
+					std::this_thread::sleep_for(std::chrono::milliseconds(20));
+				}
 			}
-			return false;
+			RecordWait(a_loc, NowMs() - t0, !found);
+			return found;
 		}
 
 		std::size_t EventMark()
@@ -502,6 +562,75 @@ namespace GripSwitchTests
 			});
 		}
 
+		// Everything that must hold still for the player to count as settled. Empty while the mod has
+		// delayed work pending or a timing window open, the weapon is mid-draw/sheathe, or an equip
+		// clip is still playing in the active camera's graph.
+		std::string SettleKey(const StateSnapshot& a_s)
+		{
+			if (a_s.modState.pendingTasks != 0 || a_s.modState.timingWindowOpen) {
+				return {};
+			}
+			if (a_s.weaponState != static_cast<int>(RE::WEAPON_STATE::kSheathed) &&
+				a_s.weaponState != static_cast<int>(RE::WEAPON_STATE::kDrawn)) {
+				return {};
+			}
+			const auto& active = a_s.isFirstPerson ? a_s.graph1P : a_s.graph3P;
+			for (const auto& clip : active.clips) {
+				if (ToLower(clip).find("equip") != std::string::npos) {
+					return {};
+				}
+			}
+			std::ostringstream k;
+			k << a_s.weaponState << '|' << a_s.isFirstPerson << '|' << a_s.rightForm << '|' << a_s.leftForm << '|'
+			  << a_s.boundEffectCount << '|' << a_s.boundInventoryCount << '|' << a_s.modState.armed << '|'
+			  << a_s.modState.tracked << '|' << a_s.modState.leftTracked << '|' << a_s.modState.autoSwitched;
+			for (const auto* g : { &a_s.graph3P, &a_s.graph1P }) {
+				auto clips = g->clips;
+				std::ranges::sort(clips);
+				k << '|' << g->rt << ',' << g->re << ',' << g->lt << ',' << g->mode << ',' << g->iState;
+				for (const auto& c : clips) {
+					k << ',' << c;
+				}
+			}
+			for (const auto* b : { &a_s.bones3P, &a_s.bones1P }) {
+				k << '|' << b->weaponHand << b->weaponBack << b->weaponMace << b->weaponAxe << b->weaponSword
+				  << b->shield << b->torch;
+			}
+			return k.str();
+		}
+
+		// Replaces a fixed settle sleep: returns once the mod is idle and the player state has held
+		// still, or after a_capMs (the old sleep). A third of the cap (at most 300 ms) always elapses,
+		// so an action that takes a few frames to start is not mistaken for a settled state.
+		void SettleMs(std::uint32_t a_capMs, std::source_location a_loc = std::source_location::current())
+		{
+			constexpr std::uint64_t kStableMs = 120;
+			const std::uint64_t     minMs = (std::min)(a_capMs / 3u, 300u);
+			const auto              t0 = NowMs();
+			if (a_capMs <= minMs + kStableMs) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(a_capMs));
+				RecordWait(a_loc, a_capMs, false);
+				return;
+			}
+			const auto    deadline = t0 + a_capMs;
+			std::string   lastKey;
+			std::uint64_t stableSince = 0;
+			bool          settled = false;
+			while (NowMs() < deadline) {
+				auto       key = SettleKey(CaptureState());
+				const auto now = NowMs();
+				if (key.empty() || key != lastKey) {
+					stableSince = key.empty() ? 0 : now;
+					lastKey = std::move(key);
+				} else if (now - t0 >= minMs && now - stableSince >= kStableMs) {
+					settled = true;
+					break;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(15));
+			}
+			RecordWait(a_loc, NowMs() - t0, !settled);
+		}
+
 		// --- Engine action drivers ---
 
 		void SetSettings(bool a_remember, bool a_autoGrip, bool a_sheathOnHip, bool a_allowLeftHand2H = true)
@@ -615,43 +744,24 @@ namespace GripSwitchTests
 			});
 		}
 
-		void EquipItemAndWait(RE::FormID a_formId, RE::FormID a_slotId)
+		// Equips apply at once; what takes time is the equip animation (when drawn) and the mod's
+		// follow-up tasks, which SettleMs waits out. 3100 ms is the old draw/attackStop event-wait worst case.
+		void EquipItemAndWait(RE::FormID a_formId, RE::FormID a_slotId, std::source_location a_loc = std::source_location::current())
 		{
-			const auto mark = EventMark();
 			EquipItem(a_formId, a_slotId);
-			if (WaitForEvent("weaponDraw", 1800, mark)) {
-				const auto postDraw = EventMark();
-				WaitForEvent("attackStop", 2000, postDraw);
-			} else {
-				WaitForEvent("attackStop", 1000, mark);
-			}
-			SleepMs(300);
+			SettleMs(3100, a_loc);
 		}
 
-		void UnequipItemAndWait(RE::FormID a_formId, RE::FormID a_slotId = 0)
+		void UnequipItemAndWait(RE::FormID a_formId, RE::FormID a_slotId = 0, std::source_location a_loc = std::source_location::current())
 		{
-			const auto mark = EventMark();
 			UnequipItem(a_formId, a_slotId);
-			if (WaitForEvent("weaponDraw", 1800, mark)) {
-				const auto postDraw = EventMark();
-				WaitForEvent("attackStop", 2000, postDraw);
-			} else {
-				WaitForEvent("attackStop", 1000, mark);
-			}
-			SleepMs(150);
+			SettleMs(3100, a_loc);
 		}
 
-		void EquipSpellAndWait(RE::FormID a_spellId, RE::FormID a_slotId)
+		void EquipSpellAndWait(RE::FormID a_spellId, RE::FormID a_slotId, std::source_location a_loc = std::source_location::current())
 		{
-			const auto mark = EventMark();
 			EquipSpell(a_spellId, a_slotId);
-			if (WaitForEvent("weaponDraw", 1800, mark)) {
-				const auto postDraw = EventMark();
-				WaitForEvent("attackStop", 2000, postDraw);
-			} else {
-				WaitForEvent("attackStop", 1000, mark);
-			}
-			SleepMs(150);
+			SettleMs(3100, a_loc);
 		}
 
 		void CastBoundSpell(RE::FormID a_spellId, bool a_leftHand)
@@ -883,7 +993,7 @@ namespace GripSwitchTests
 					}
 				}
 			});
-			SleepMs(350);
+			SettleMs(350);
 			if (CaptureState().weaponState != 0) {
 				DrawAndWait(false);
 			}
@@ -923,6 +1033,7 @@ namespace GripSwitchTests
 			std::string              name;
 			bool                     passed{ true };
 			std::uint64_t            durationMs{ 0 };
+			std::uint64_t            waitMs{ 0 };  // time spent in SleepMs/SettleMs during the test
 			std::vector<TestFailure> failures;
 		};
 
@@ -1359,7 +1470,7 @@ namespace GripSwitchTests
 				const auto markSheathe = EventMark();
 				DrawWeapon(false);
 				const bool sheathed = WaitForEvent("WeaponSheathe", 2500, markSheathe);
-				SleepMs(350);
+				SettleMs(350);
 				Check(sheathed, a_when + ": WeaponSheathe did not fire");
 				auto sheatheEvs = GetEventsSnapshot();
 				std::int32_t sheatheRt = -1;
@@ -1412,7 +1523,7 @@ namespace GripSwitchTests
 					const auto postDraw = EventMark();
 					WaitForEvent("attackStop", 2000, postDraw);
 				}
-				SleepMs(450);
+				SettleMs(450);
 				auto stDrawn = CaptureState();
 				if (a_drawMove != MoveMode::kStanding) {
 					StopOrResumeLocomotion();
@@ -1496,7 +1607,7 @@ namespace GripSwitchTests
 				}
 				DrawWeapon(false);
 				const bool sheathed = WaitForEvent("WeaponSheathe", 2500, mark);
-				SleepMs(750);
+				SettleMs(750);
 				if (a_move != MoveMode::kStanding) {
 					StopOrResumeLocomotion();
 					SleepMs(150);
@@ -1594,7 +1705,7 @@ namespace GripSwitchTests
 
 			suite.push_back({ "01_control_2h_warhammer", [](TestContext& t) {
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(300);
+				SettleMs(300);
 				DrawAndWait(true);
 				auto st = CaptureState();
 				t.Check(st.rightForm == kIronWarhammer, "warhammer not equipped");
@@ -1609,7 +1720,7 @@ namespace GripSwitchTests
 
 			suite.push_back({ "02_control_2h_greatsword", [](TestContext& t) {
 				EquipItem(kIronGreatsword, kBothHandsSlot);
-				SleepMs(300);
+				SettleMs(300);
 				DrawAndWait(true);
 				auto st = CaptureState();
 				t.Check(st.rightForm == kIronGreatsword, "greatsword not equipped");
@@ -1621,11 +1732,11 @@ namespace GripSwitchTests
 			suite.push_back({ "03_manual_warhammer_hip", [](TestContext& t) {
 				SetSettings(true, false, true);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				auto st = CaptureState();
 				t.Check(st.graph3P.mode == 1, "3P mode should be 1 after manual toggle");
 				t.Check(st.graph3P.rt == 4, "3P iRightHandType should be 4 (mace) for warhammer");
@@ -1639,7 +1750,7 @@ namespace GripSwitchTests
 				t.CheckCanSwing("manual 1H after running draw", false);
 
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				auto st2 = CaptureState();
 				t.Check(st2.graph3P.mode == 0, "3P mode should be 0 after revert to 2H");
 				t.CheckCanSwing("reverted 2H warhammer", false);
@@ -1649,11 +1760,11 @@ namespace GripSwitchTests
 			suite.push_back({ "04_manual_warhammer_back", [](TestContext& t) {
 				SetSettings(true, false, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				t.CheckSheatheAndUnsheathe("manual 1H back standing", true, false, false);
 				t.CheckSheatheAndUnsheathe("manual 1H back running", true, false, true);
 				t.CheckCanSwing("manual 1H back after running draw", true);
@@ -1663,11 +1774,11 @@ namespace GripSwitchTests
 			suite.push_back({ "05_manual_greatsword", [](TestContext& t) {
 				SetSettings(true, false, true);
 				EquipItem(kIronGreatsword, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				auto st = CaptureState();
 				t.Check(st.graph3P.mode == 1, "greatsword 1H mode should be 1");
 				t.Check(st.graph3P.rt == 1, "greatsword 1H iRightHandType should be 1 (sword)");
@@ -1676,29 +1787,29 @@ namespace GripSwitchTests
 				t.CheckCanBlock("manual 1H greatsword block");
 
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				t.CheckCanSwing("reverted 2H greatsword", false);
 			} });
 
 			suite.push_back({ "06_manual_1h_left_hand_cleanup_and_1p", [](TestContext& t) {
 				SetSettings(true, false, true);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 
 				// Equip Flames in left hand, switch to 1st person, then revert to 2H
 				EquipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(400);
+				SettleMs(400);
 				SetCamera(true);
-				SleepMs(300);
+				SettleMs(300);
 				auto st1P = CaptureState();
 				t.Check(st1P.leftForm == kFlamesSpell, "Flames should be equipped in left hand");
 				t.CheckNoH2H(st1P, "1P 1H+Flames");
 
 				ToggleGrip();
-				SleepMs(900);
+				SettleMs(900);
 				auto stReverted = CaptureState();
 				t.Check(stReverted.leftForm != kFlamesSpell, "left-hand spell should be unequipped on revert to 2H");
 				t.Check(stReverted.graph1P.lt != 9, "1P iLeftHandType should not be magic (9) after revert to 2H");
@@ -1711,7 +1822,7 @@ namespace GripSwitchTests
 			suite.push_back({ "07_auto_grip_torch", [](TestContext& t) {
 				SetSettings(false, true, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				EquipItemAndWait(kTorch, kLeftHandSlot);
@@ -1731,7 +1842,7 @@ namespace GripSwitchTests
 
 				// Unequip torch -> auto-revert to 2H
 				UnequipItem(kTorch, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "unequipping torch should auto-revert to 2H");
 				t.CheckCanSwing("after auto-revert from torch", false);
@@ -1741,7 +1852,7 @@ namespace GripSwitchTests
 			suite.push_back({ "08_auto_grip_shield_3p_and_1p", [](TestContext& t) {
 				SetSettings(false, true, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				EquipItemAndWait(kIronShield, kLeftHandSlot);
@@ -1760,14 +1871,14 @@ namespace GripSwitchTests
 				t.CheckCanBlock("auto-grip shield block after draw");
 
 				SetCamera(true);
-				SleepMs(300);
+				SettleMs(300);
 				auto st1P = CaptureState();
 				t.Check(st1P.graph1P.lt == 10, "1P iLeftHandType should be 10 (shield)");
 				t.CheckNoH2H(st1P, "1P auto-grip shield");
 				SetCamera(false);
 
 				UnequipItem(kIronShield, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "unequipping shield should auto-revert to 2H");
 				t.CheckCanSwing("after auto-revert from shield", false);
@@ -1777,7 +1888,7 @@ namespace GripSwitchTests
 			suite.push_back({ "09_auto_grip_spell", [](TestContext& t) {
 				SetSettings(false, true, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
@@ -1792,7 +1903,7 @@ namespace GripSwitchTests
 				t.CheckCanSwing("auto-grip spell after back draw", false);
 
 				UnequipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "unequipping spell should auto-revert to 2H");
 				t.CheckCanSwing("after auto-revert from spell", false);
@@ -1802,7 +1913,7 @@ namespace GripSwitchTests
 			suite.push_back({ "10_auto_grip_offhand_weapon", [](TestContext& t) {
 				SetSettings(false, true, true);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				EquipItemAndWait(kIronDagger, kLeftHandSlot);
@@ -1812,7 +1923,7 @@ namespace GripSwitchTests
 				t.CheckCanSwing("auto-grip offhand right swing", true);
 
 				UnequipItem(kIronDagger, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "unequipping dagger should auto-revert to 2H");
 				t.CheckCanSwing("after auto-revert from dagger", false);
@@ -1822,13 +1933,13 @@ namespace GripSwitchTests
 			suite.push_back({ "11_bound_2h_manual_and_spell", [](TestContext& t) {
 				SetSettings(true, false, true);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				auto st0 = CaptureState();
 				t.Check(st0.boundEffectCount == 1, "expected 1 active bound effect after cast");
 				t.Check(st0.bones3P.weaponHand > 0, "bound battleaxe should be in 3P hand");
 
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				auto st1 = CaptureState();
 				t.Check(st1.graph3P.mode == 1, "bound 2H should enter 1H");
 				t.Check(st1.boundEffectCount == 1, "bound 2H should not dispel or stack on toggle");
@@ -1843,7 +1954,7 @@ namespace GripSwitchTests
 				t.CheckCanSwing("bound 2H 1H + Flames swing", false);
 
 				UnequipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(500);
+				SettleMs(500);
 				t.CheckCanSwing("bound 2H after unequipping Flames", false);
 				t.CheckCanBlock("bound 2H block after unequipping Flames");
 
@@ -1857,14 +1968,14 @@ namespace GripSwitchTests
 			suite.push_back({ "12_bound_2h_auto_grip_torch_and_spell", [](TestContext& t) {
 				SetSettings(false, true, false);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 
 				EquipItemAndWait(kTorch, kLeftHandSlot);
 				auto stT = CaptureState();
 				t.Check(stT.graph3P.mode == 1, "bound 2H auto-grip torch should enter 1H");
 				t.Check(stT.boundEffectCount == 1, "bound 2H should not dispel on auto-grip torch");
 				UnequipItem(kTorch, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				t.CheckCanSwing("bound 2H after auto-revert from torch", false);
 				t.CheckCanBlock("bound 2H block after auto-revert from torch");
 
@@ -1873,13 +1984,13 @@ namespace GripSwitchTests
 				t.Check(stS.graph3P.mode == 1, "bound 2H auto-grip spell should enter 1H");
 				t.Check(stS.boundEffectCount == 1, "bound 2H should not dispel on auto-grip spell");
 				UnequipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				t.CheckCanSwing("bound 2H after auto-revert from spell", false);
 				t.CheckCanBlock("bound 2H block after auto-revert from spell");
 
 				// Bound 2H back-sheathe with sheathOnHip=false -> must play 2H sheathe and dispel cleanly
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				const auto markBoundSheathe = EventMark();
 				DrawWeapon(false);
 				WaitForEvent("WeaponSheathe", 2500, markBoundSheathe);
@@ -1901,10 +2012,10 @@ namespace GripSwitchTests
 			suite.push_back({ "13_remembered_grip_weapon_swap", [](TestContext& t) {
 				SetSettings(true, false, true);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 
 				// Swap to bow then back to warhammer while in combat stance
 				EquipItemAndWait(kHuntingBow, kBothHandsSlot);
@@ -1921,9 +2032,9 @@ namespace GripSwitchTests
 			suite.push_back({ "14_dual_wield_regression", [](TestContext& t) {
 				SetSettings(true, true, true);
 				EquipItem(kIronSword, kRightHandSlot);
-				SleepMs(250);
+				SettleMs(250);
 				EquipItem(kIronDagger, kLeftHandSlot);
-				SleepMs(300);
+				SettleMs(300);
 				DrawAndWait(true);
 				auto st = CaptureState();
 				t.Check(st.rightForm == kIronSword, "dual-wield right sword should stay equipped");
@@ -1935,7 +2046,7 @@ namespace GripSwitchTests
 			suite.push_back({ "15_movement_walk_run_erratic", [](TestContext& t) {
 				SetSettings(true, true, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				// 2H walking, running, erratic swings
@@ -1947,7 +2058,7 @@ namespace GripSwitchTests
 				SetMoveVec(0.0f, 1.0f, false);
 				SleepMs(150);
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				auto stWalk1H = CaptureState();
 				SetMoveVec(0.0f, 0.0f, true);
 				t.Check(stWalk1H.graph3P.mode == 1, "toggle 2H->1H while walking should enter 1H");
@@ -1964,7 +2075,7 @@ namespace GripSwitchTests
 
 				// Auto-grip left-hand equip while running + erratic swing
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				SetMoveVec(0.0f, 1.0f, true);
 				SleepMs(120);
 				EquipItemAndWait(kTorch, kLeftHandSlot);
@@ -1978,7 +2089,7 @@ namespace GripSwitchTests
 				t.CheckCanSwing("auto-grip torch erratic swing", MoveMode::kErratic);
 
 				UnequipItem(kTorch, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "auto-revert from torch should return to 2H");
 				t.CheckCanSwing("reverted 2H erratic swing", MoveMode::kErratic);
@@ -1987,11 +2098,11 @@ namespace GripSwitchTests
 			suite.push_back({ "16_manual_shield_back_and_hip", [](TestContext& t) {
 				SetSettings(true, false, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				EquipItemAndWait(kIronShield, kLeftHandSlot);
 				auto st = CaptureState();
 				t.Check(st.graph3P.mode == 1, "manual 1H + shield should stay in 1H");
@@ -2012,7 +2123,7 @@ namespace GripSwitchTests
 
 				// 1P check
 				SetCamera(true);
-				SleepMs(300);
+				SettleMs(300);
 				auto st1P = CaptureState();
 				t.Check(st1P.graph1P.lt == 10, "1P iLeftHandType should be 10 (shield)");
 				t.CheckNoH2H(st1P, "1P manual 1H + shield");
@@ -2034,7 +2145,7 @@ namespace GripSwitchTests
 				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
 				if (CaptureState().graph3P.mode == 0) {
 					ToggleGrip();
-					SleepMs(400);
+					SettleMs(400);
 				}
 				EquipItemAndWait(kIronShield, kLeftHandSlot);
 				// Hip sheathe & draw (sheathOnHip=true)
@@ -2046,7 +2157,7 @@ namespace GripSwitchTests
 
 				// Manual toggle back to 2H -> shield must be unequipped
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "manual revert from shield should return to 2H");
 				t.Check(stRev.leftForm != kIronShield, "shield should be unequipped on revert to 2H");
@@ -2059,9 +2170,9 @@ namespace GripSwitchTests
 				DrawAndWait(false);
 				SetSettings(false, true, false);
 				EquipItem(kIronShield, kLeftHandSlot);
-				SleepMs(250);
+				SettleMs(250);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(300);
+				SettleMs(300);
 				{
 					const auto markD = EventMark();
 					DrawWeapon(true);
@@ -2119,11 +2230,11 @@ namespace GripSwitchTests
 			suite.push_back({ "17_manual_offhand_weapon_back_and_hip", [](TestContext& t) {
 				SetSettings(true, false, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				EquipItemAndWait(kIronDagger, kLeftHandSlot);
 				auto st = CaptureState();
 				t.Check(st.graph3P.mode == 1, "manual 1H + dagger should stay in 1H");
@@ -2146,7 +2257,7 @@ namespace GripSwitchTests
 
 				// Manual toggle back to 2H -> dagger must be unequipped
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "manual revert from dagger should return to 2H");
 				t.Check(stRev.leftForm != kIronDagger, "dagger should be unequipped on revert to 2H");
@@ -2157,7 +2268,7 @@ namespace GripSwitchTests
 			suite.push_back({ "18_auto_grip_offhand_weapon_back", [](TestContext& t) {
 				SetSettings(false, true, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				EquipItemAndWait(kIronDagger, kLeftHandSlot);
@@ -2173,7 +2284,7 @@ namespace GripSwitchTests
 				t.CheckCanSwing("auto-grip dagger swing after back draw", MoveMode::kStanding);
 
 				UnequipItem(kIronDagger, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "unequipping dagger should auto-revert to 2H");
 				t.CheckCanSwing("after auto-revert from dagger", MoveMode::kStanding);
@@ -2184,7 +2295,7 @@ namespace GripSwitchTests
 				SetSettings(true, true, false);
 				// Equip shield first; summoning bound 2H must act as a clean-slate 2H weapon
 				EquipItem(kIronShield, kLeftHandSlot);
-				SleepMs(250);
+				SettleMs(250);
 				const auto markCast = EventMark();
 				CastBoundSpell(kBoundBattleaxeSpell, false);
 				if (WaitForEvent("weaponDraw", 2500, markCast)) {
@@ -2209,31 +2320,31 @@ namespace GripSwitchTests
 
 				// Toggle to 1H, sheathe (dispel), then recast -> must NOT be remembered as 1H (clean slate)
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				t.CheckBoundSheatheDispel("bound 2H 1H sheathe before recast", true, false);
 
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				auto stClean = CaptureState();
 				t.Check(stClean.graph3P.mode == 0, "re-summoned bound 2H must start in 2H (not remembered as 1H)");
 				t.Check(stClean.boundEffectCount == 1, "re-summoned bound 2H should have 1 active effect");
 
 				// Recast while in 1H mode (right hand and left hand) -> clean-slate 2H, no effect stacking
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				auto stRecastR = CaptureState();
 				t.Check(stRecastR.graph3P.mode == 0, "right-hand recast while 1H should reset to 2H");
 				t.Check(stRecastR.boundEffectCount == 1, "right-hand recast must not stack bound effects");
 				t.Check(stRecastR.bones3P.weaponHand > 0, "right-hand recast must keep 3P weapon model");
 
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				CastBoundSpell(kBoundBattleaxeSpell, true);
-				SleepMs(1900);
+				SettleMs(1900);
 				auto stRecastL = CaptureState();
 				t.Check(stRecastL.graph3P.mode == 0, "left-hand recast while 1H should reset to 2H");
 				t.Check(stRecastL.boundEffectCount == 1, "left-hand recast must not stack bound effects");
@@ -2245,10 +2356,10 @@ namespace GripSwitchTests
 				// Part A: sheathOnHip=false, manual 1H, movement, 1P/3P, sheathe while running
 				SetSettings(true, false, false);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				auto st1 = CaptureState();
 				t.Check(st1.graph3P.mode == 1, "bound 2H manual 1H (back) mode should be 1");
 				t.Check(st1.boundEffectCount == 1, "bound 2H should stay active on manual 1H");
@@ -2259,7 +2370,7 @@ namespace GripSwitchTests
 				t.CheckCanBlock("bound 2H 1H block");
 
 				SetCamera(true);
-				SleepMs(300);
+				SettleMs(300);
 				auto st1P = CaptureState();
 				t.CheckNoH2H(st1P, "bound 2H manual 1H 1P");
 				// Sheathe bound 2H while in 1st person (sheathOnHip=false) -> must dispel cleanly
@@ -2268,28 +2379,28 @@ namespace GripSwitchTests
 
 				// Re-summon, toggle 1H while walking, sheathe while running -> must dispel cleanly
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1500);
+				SettleMs(1500);
 				SetMoveVec(0.0f, 1.0f, false);
 				SleepMs(150);
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				SetMoveVec(0.0f, 0.0f, true);
 				t.CheckBoundSheatheDispel("bound 2H manual 1H back running sheathe", true, false, 0, MoveMode::kRunning);
 
 				// Part B: sheathOnHip=true, manual 1H -> sheathe -> dispel; then 1H->2H -> sheathe -> dispel
 				SetSettings(true, false, true);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				t.CheckBoundSheatheDispel("bound 2H manual 1H hip sheathe", true, true);
 
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "bound 2H manual revert should return to 2H");
 				t.CheckCanSwing("bound 2H reverted 2H swing", MoveMode::kStanding);
@@ -2300,7 +2411,7 @@ namespace GripSwitchTests
 				// Auto-grip shield (sheathOnHip=false)
 				SetSettings(false, true, false);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 
 				EquipItemAndWait(kIronShield, kLeftHandSlot);
 				auto st = CaptureState();
@@ -2312,14 +2423,14 @@ namespace GripSwitchTests
 				t.CheckCanSwing("bound 2H auto-grip shield erratic swing", MoveMode::kErratic);
 
 				SetCamera(true);
-				SleepMs(300);
+				SettleMs(300);
 				auto st1P = CaptureState();
 				t.Check(st1P.graph1P.lt == 10, "1P iLeftHandType should be 10 (shield) with bound 2H");
 				t.CheckNoH2H(st1P, "1P bound 2H + shield");
 				SetCamera(false);
 
 				UnequipItem(kIronShield, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "unequipping shield should auto-revert bound 2H to 2H");
 				t.Check(stRev.boundEffectCount == 1, "bound 2H should stay active on auto-revert from shield");
@@ -2333,9 +2444,9 @@ namespace GripSwitchTests
 				// Manual 1H + shield (sheathOnHip=true) -> sheathe while holding shield -> bound 2H MUST dispel, shield preserved
 				SetSettings(false, false, true);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				EquipItemAndWait(kIronShield, kLeftHandSlot);
 				t.CheckCanBlock("bound 2H manual 1H + shield block");
 				t.CheckCanSwing("bound 2H manual 1H + shield swing", MoveMode::kStanding);
@@ -2346,7 +2457,7 @@ namespace GripSwitchTests
 				// Auto-grip dagger (sheathOnHip=false)
 				SetSettings(false, true, false);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 
 				EquipItemAndWait(kIronDagger, kLeftHandSlot);
 				auto st = CaptureState();
@@ -2356,7 +2467,7 @@ namespace GripSwitchTests
 				t.CheckCanSwing("bound 2H auto-grip dagger erratic swing", MoveMode::kErratic);
 
 				UnequipItem(kIronDagger, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				auto stRev = CaptureState();
 				t.Check(stRev.graph3P.mode == 0, "unequipping dagger should auto-revert bound 2H to 2H");
 				t.Check(stRev.boundEffectCount == 1, "bound 2H should stay active on auto-revert from dagger");
@@ -2370,13 +2481,13 @@ namespace GripSwitchTests
 				// Manual 1H + dagger (sheathOnHip=true) -> toggle back to 2H -> sheathe -> dispel
 				SetSettings(false, false, true);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				ToggleGrip();
-				SleepMs(450);
+				SettleMs(450);
 				EquipItemAndWait(kIronDagger, kLeftHandSlot);
 				t.CheckCanSwing("bound 2H manual 1H + dagger swing", MoveMode::kStanding);
 				ToggleGrip();
-				SleepMs(500);
+				SettleMs(500);
 				auto stManRev = CaptureState();
 				t.Check(stManRev.graph3P.mode == 0, "manual revert from dagger should return bound 2H to 2H");
 				t.Check(stManRev.leftForm != kIronDagger, "dagger should be unequipped on manual revert to 2H");
@@ -2388,7 +2499,7 @@ namespace GripSwitchTests
 				// Bound 2H + Torch sheathe dispel (sheathOnHip=false & true)
 				SetSettings(false, true, false);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				EquipItemAndWait(kTorch, kLeftHandSlot);
 				t.CheckCanSwing("bound 2H + torch erratic swing", MoveMode::kErratic);
 				t.CheckBoundSheatheDispel("bound 2H + torch back sheathe", true, false, kTorch);
@@ -2396,7 +2507,7 @@ namespace GripSwitchTests
 				ResetPlayerClean();
 				SetSettings(false, true, true);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				EquipItemAndWait(kTorch, kLeftHandSlot);
 				t.CheckBoundSheatheDispel("bound 2H + torch hip sheathe", true, true, kTorch);
 
@@ -2404,7 +2515,7 @@ namespace GripSwitchTests
 				ResetPlayerClean();
 				SetSettings(false, true, false);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
 				t.CheckCanSwing("bound 2H + Flames swing", MoveMode::kStanding);
 				t.CheckBoundSheatheDispel("bound 2H + Flames back sheathe", true, false, kFlamesSpell);
@@ -2412,7 +2523,7 @@ namespace GripSwitchTests
 				ResetPlayerClean();
 				SetSettings(false, true, true);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1400);
+				SettleMs(1400);
 				EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
 				t.CheckBoundSheatheDispel("bound 2H + Flames hip sheathe", true, true, kFlamesSpell);
 			} });
@@ -2421,7 +2532,7 @@ namespace GripSwitchTests
 				SetSettings(false, true, false);
 				// Static 2H: auto-grip equip/unequip while running for shield, dagger, and Flames
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 
 				// Shield while running
@@ -2436,7 +2547,7 @@ namespace GripSwitchTests
 				SetMoveVec(0.0f, 1.0f, false);
 				SleepMs(100);
 				UnequipItem(kIronShield, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				SetMoveVec(0.0f, 0.0f, true);
 				t.Check(CaptureState().graph3P.mode == 0, "auto-revert from shield while walking should return to 2H");
 				t.CheckCanSwing("static reverted from shield erratic swing", MoveMode::kErratic);
@@ -2453,7 +2564,7 @@ namespace GripSwitchTests
 				SetMoveVec(0.0f, 1.0f, true);
 				SleepMs(100);
 				UnequipItem(kIronDagger, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				SetMoveVec(0.0f, 0.0f, true);
 				t.Check(CaptureState().graph3P.mode == 0, "auto-revert from dagger while running should return to 2H");
 				t.CheckCanSwing("static reverted from dagger erratic swing", MoveMode::kErratic);
@@ -2470,7 +2581,7 @@ namespace GripSwitchTests
 				SetMoveVec(0.0f, 1.0f, true);
 				SleepMs(100);
 				UnequipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				SetMoveVec(0.0f, 0.0f, true);
 				t.Check(CaptureState().graph3P.mode == 0, "auto-revert from Flames while running should return to 2H");
 				t.CheckCanSwing("static reverted from Flames erratic swing", MoveMode::kErratic);
@@ -2479,7 +2590,7 @@ namespace GripSwitchTests
 				ResetPlayerClean();
 				SetSettings(false, true, false);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(1500);
+				SettleMs(1500);
 
 				// Bound + shield while running
 				SetMoveVec(0.0f, 1.0f, true);
@@ -2494,7 +2605,7 @@ namespace GripSwitchTests
 				SetMoveVec(0.0f, 1.0f, true);
 				SleepMs(100);
 				UnequipItem(kIronShield, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				SetMoveVec(0.0f, 0.0f, true);
 				t.Check(CaptureState().graph3P.mode == 0 && CaptureState().boundEffectCount == 1,
 					"bound 2H auto-revert from shield while running should return to 2H");
@@ -2513,7 +2624,7 @@ namespace GripSwitchTests
 				SetMoveVec(0.0f, 1.0f, true);
 				SleepMs(100);
 				UnequipItem(kIronDagger, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				SetMoveVec(0.0f, 0.0f, true);
 				t.Check(CaptureState().graph3P.mode == 0 && CaptureState().boundEffectCount == 1,
 					"bound 2H auto-revert from dagger while running should return to 2H");
@@ -2681,7 +2792,7 @@ namespace GripSwitchTests
 					EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
 					DrawAndWait(true);
 					ToggleGrip();
-					SleepMs(350);
+					SettleMs(350);
 					applyTargetLoadout(L, kIronWarhammer, false);
 					SleepMs(200);
 					verifyTargetLoadout(t, std::string("1H->") + L.name, L, false);
@@ -2698,7 +2809,7 @@ namespace GripSwitchTests
 						DrawAndWait(true);
 						if (startIn1H) {
 							ToggleGrip();
-							SleepMs(350);
+							SettleMs(350);
 						}
 						applyTargetLoadout(L, kIronWarhammer, true);
 						SleepMs(200);
@@ -2748,7 +2859,7 @@ namespace GripSwitchTests
 								summonBound2H(castFromLeft);
 								if (!autoGrip || oc.kind == HandKind::kEmpty) {
 									ToggleGrip();
-									SleepMs(350);
+									SettleMs(350);
 								}
 								if (oc.kind == HandKind::kSpell) {
 									EquipSpellAndWait(oc.leftId, kLeftHandSlot);
@@ -2773,10 +2884,10 @@ namespace GripSwitchTests
 						const RE::FormID boundId = summonBound2H();
 						if (startIn1H) {
 							ToggleGrip();
-							SleepMs(350);
+							SettleMs(350);
 						}
 						applyTargetLoadout(L, boundId, false);
-						SleepMs(250);
+						SettleMs(250);
 						verifyTargetLoadout(t, prefix + L.name, L, true);
 					}
 				}
@@ -2789,7 +2900,7 @@ namespace GripSwitchTests
 					SetSettings(false, true, false);  // autoGripSwitch=true, sheathOnHip=false
 					if (isBound) {
 						CastBoundSpell(kBoundBattleaxeSpell, castBoundFromLeft);
-						SleepMs(1400);
+						SettleMs(1400);
 					} else {
 						EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
 						DrawAndWait(true);
@@ -2798,20 +2909,20 @@ namespace GripSwitchTests
 
 					// Step 1: equip spell in left hand (auto-grips to 1H)
 					EquipSpellAndWait(spellId, kLeftHandSlot);
-					SleepMs(250);
+					SettleMs(250);
 					auto st1 = CaptureState();
 					t.Check(st1.graph3P.mode == 1, label + ": expected 1H mode after left spell");
 					t.Check(st1.graph3P.lt == 9, label + ": expected lt=9 after left spell");
 
 					// Step 2: unequip left-hand spell (auto-reverts to 2H)
 					UnequipSpell(spellId, kLeftHandSlot);
-					SleepMs(700);
+					SettleMs(700);
 
 					// Step 3: equip spell in Left AND Right hand in 1 go (~200ms apart, matching L+R menu click)
 					EquipSpell(spellId, kLeftHandSlot);
 					SleepMs(200);
 					EquipSpell(spellId, kRightHandSlot);
-					SleepMs(600);
+					SettleMs(600);
 
 					auto st2 = CaptureState();
 					t.Check(st2.graph3P.mode == 0, label + ": mode should be 0 after dual-spell equip");
@@ -2833,7 +2944,7 @@ namespace GripSwitchTests
 					// Step 4 (bound only): re-summon Bound Battleaxe a second time and verify 3P + 1P model renders!
 					if (isBound) {
 						CastBoundSpell(kBoundBattleaxeSpell, castBoundFromLeft);
-						SleepMs(1800);
+						SettleMs(1800);
 						auto st3 = CaptureState();
 						t.Check(st3.rightForm == 0x00058F5E, label + " re-summon: right hand should hold Bound Battleaxe");
 						t.Check(st3.boundEffectCount == 1, label + " re-summon: expected 1 active bound effect, got " + std::to_string(st3.boundEffectCount));
@@ -2878,7 +2989,7 @@ namespace GripSwitchTests
 				SetSettings(false, true, false); // autoGripSwitch=true, sheathOnHip=false
 				if (isBound) {
 					CastBoundSpell(kBoundBattleaxeSpell, true);
-					SleepMs(1600);
+					SettleMs(1600);
 				} else {
 					EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
 					DrawAndWait(true);
@@ -2907,19 +3018,19 @@ namespace GripSwitchTests
 
 						// Step 1: equip Left (auto-grips to 1H)
 						equipLeftItem(L.leftKind, L.leftId);
-						SleepMs(350);
+						SettleMs(350);
 						auto st1 = CaptureState();
 						t.Check(st1.graph3P.mode == 1, label + ": expected 1H mode after left equip");
 
 						// Step 2: unequip Left (auto-reverts to 2H)
 						unequipLeftItem(L.leftKind, L.leftId);
-						SleepMs(700);
+						SettleMs(700);
 
 						// Step 3: re-equip Left + equip Right in 1 go (~200ms apart)
 						equipLeftItem(L.leftKind, L.leftId);
 						SleepMs(200);
 						equipRightItem(L.rightKind, L.rightId);
-						SleepMs(900);
+						SettleMs(900);
 
 						verifyTargetLoadout(t, label, L, isBound);
 					}
@@ -2936,9 +3047,9 @@ namespace GripSwitchTests
 						setup2HSource(isBound);
 
 						equipLeftItem(L.leftKind, L.leftId);
-						SleepMs(350);
+						SettleMs(350);
 						equipRightItem(L.rightKind, L.rightId);
-						SleepMs(900);
+						SettleMs(900);
 
 						verifyTargetLoadout(t, label, L, isBound);
 					}
@@ -2963,13 +3074,13 @@ namespace GripSwitchTests
 						setup2HSource(isBound);
 
 						equipLeftItem(cs.l1Kind, cs.l1Id);
-						SleepMs(350);
+						SettleMs(350);
 						unequipLeftItem(cs.l1Kind, cs.l1Id);
-						SleepMs(700);
+						SettleMs(700);
 						equipLeftItem(cs.target.leftKind, cs.target.leftId);
 						SleepMs(200);
 						equipRightItem(cs.target.rightKind, cs.target.rightId);
-						SleepMs(900);
+						SettleMs(900);
 
 						verifyTargetLoadout(t, label, cs.target, isBound);
 					}
@@ -2981,13 +3092,13 @@ namespace GripSwitchTests
 					setup2HSource(false);
 
 					equipLeftItem(L.leftKind, L.leftId);
-					SleepMs(350);
+					SettleMs(350);
 					unequipLeftItem(L.leftKind, L.leftId);
-					SleepMs(700);
+					SettleMs(700);
 					equipRightItem(L.rightKind, L.rightId);
 					SleepMs(200);
 					equipLeftItem(L.leftKind, L.leftId);
-					SleepMs(900);
+					SettleMs(900);
 
 					verifyTargetLoadout(t, label, L, false);
 				}
@@ -3011,17 +3122,17 @@ namespace GripSwitchTests
 					SetSettings(false, true, false);
 					if (src.isBound) {
 						CastBoundSpell(kBoundBattleaxeSpell, false);
-						SleepMs(1200);
+						SettleMs(1200);
 					} else {
 						EquipItem(src.weapId, kBothHandsSlot);
-						SleepMs(250);
+						SettleMs(250);
 						DrawAndWait(true);
 					}
 
 					SetMoveVec(0.0f, 1.0f, true);
 					SleepMs(250);
 					EquipItem(kTorch, kLeftHandSlot);
-					SleepMs(700);
+					SettleMs(700);
 					auto stRun = CaptureState();
 					SetMoveVec(0.0f, 0.0f, true);
 
@@ -3052,7 +3163,7 @@ namespace GripSwitchTests
 						ResetPlayerClean();
 						SetSettings(rememberGrip, true, false);
 						EquipItem(kIronWarhammer, kBothHandsSlot);
-						SleepMs(250);
+						SettleMs(250);
 						DrawAndWait(true);
 
 						if (li.isSpell) {
@@ -3070,14 +3181,14 @@ namespace GripSwitchTests
 						}
 						SleepMs(250);
 						UnequipItem(kIronWarhammer, kBothHandsSlot);
-						SleepMs(450);
+						SettleMs(450);
 
 						// While running (in combat stance), equip 2H weapon again
 						DrawAndWait(true);
 						SetMoveVec(0.0f, 1.0f, true);
 						SleepMs(250);
 						EquipItem(kIronWarhammer, kBothHandsSlot);
-						SleepMs(1200);
+						SettleMs(1200);
 						auto stReequip = CaptureState();
 						SetMoveVec(0.0f, 0.0f, true);
 
@@ -3144,7 +3255,7 @@ namespace GripSwitchTests
 					SetSettings(false, true, false);
 
 					EquipItem(kIronWarhammer, kBothHandsSlot);
-					SleepMs(250);
+					SettleMs(250);
 					DrawAndWait(true);
 					if (oh.isSpell) {
 						EquipSpell(oh.id, kLeftHandSlot);
@@ -3155,7 +3266,7 @@ namespace GripSwitchTests
 
 					// Sheathe cleanly
 						DrawAndWait(false);
-						SleepMs(600);
+						SettleMs(600);
 
 						// Draw via LMB (AttackBlockHandler::ProcessButton)
 						const auto mark = EventMark();
@@ -3193,7 +3304,7 @@ namespace GripSwitchTests
 					SleepMs(150);
 
 					EquipItem(kIronWarhammer, kBothHandsSlot);
-					SleepMs(250);
+					SettleMs(250);
 					DrawAndWait(true);
 					if (oh.isSpell) {
 						EquipSpell(oh.id, kLeftHandSlot);
@@ -3213,7 +3324,7 @@ namespace GripSwitchTests
 					SleepMs(200);
 
 					SetCamera(false);
-					SleepMs(300);
+					SettleMs(300);
 
 					const std::string pfx = std::string("RapidSheathe(") + oh.name + ")";
 					auto stSheathed = CaptureState();
@@ -3222,7 +3333,7 @@ namespace GripSwitchTests
 						std::to_string(stSheathed.weaponState));
 					// Single draw must reach kDrawn with weapon in hand (no stacking)
 					DrawAndWait(true);
-					SleepMs(400);
+					SettleMs(400);
 					auto stDrawn = CaptureState();
 					t.Check(stDrawn.weaponState == static_cast<int>(RE::WEAPON_STATE::kDrawn),
 						pfx + ": single draw after rapid sheathe did not reach kDrawn, got ws=" +
@@ -3238,9 +3349,9 @@ namespace GripSwitchTests
 					ResetPlayerClean();
 					SetSettings(false, true, false);
 					EquipItem(kIronWarhammer, kLeftHandSlot);
-					SleepMs(300);
+					SettleMs(300);
 					DrawAndWait(true);
-					SleepMs(350);
+					SettleMs(350);
 
 					auto st = CaptureState();
 					t.Check(st.rightForm == 0, "Fist+2H(L): expected empty right hand");
@@ -3257,16 +3368,16 @@ namespace GripSwitchTests
 					t.CheckCanSwingLeftButton("Fist+2H(L) left 2H");
 
 					DrawAndWait(false);
-					SleepMs(300);
+					SettleMs(300);
 					DrawAndWait(true);
-					SleepMs(350);
+					SettleMs(350);
 					auto stRedraw = CaptureState();
 					t.Check(stRedraw.graph3P.lt == 4 && stRedraw.graph1P.lt == 4,
 						"Fist+2H(L) redraw: expected lt=4 in 3P/1P");
 					t.CheckRenderedModels(stRedraw, "Fist+2H(L) redraw");
 
 					UnequipItemAndWait(kIronWarhammer, kLeftHandSlot);
-					SleepMs(300);
+					SettleMs(300);
 					auto stAfter = CaptureState();
 					t.Check(stAfter.leftForm == 0, "Fist+2H(L) unequip: left hand still occupied");
 					t.Check(stAfter.leftWeaponSpeedMult >= 0.99f || stAfter.leftWeaponSpeedMult == 0.0f,
@@ -3280,9 +3391,9 @@ namespace GripSwitchTests
 					EquipItem(kIronSword, kRightHandSlot);
 					SleepMs(200);
 					EquipItem(kIronWarhammer, kLeftHandSlot);
-					SleepMs(300);
+					SettleMs(300);
 					DrawAndWait(true);
-					SleepMs(350);
+					SettleMs(350);
 
 					auto st = CaptureState();
 					t.Check(st.rightForm == kIronSword && st.leftForm == kIronWarhammer,
@@ -3307,9 +3418,9 @@ namespace GripSwitchTests
 					EquipSpell(kFlamesSpell, kRightHandSlot);
 					SleepMs(200);
 					EquipItem(kIronWarhammer, kLeftHandSlot);
-					SleepMs(300);
+					SettleMs(300);
 					DrawAndWait(true);
-					SleepMs(350);
+					SettleMs(350);
 
 					auto st = CaptureState();
 					t.Check(st.rightForm == kFlamesSpell && st.leftForm == kIronWarhammer,
@@ -3408,16 +3519,16 @@ namespace GripSwitchTests
 				ResetPlayerClean();
 				SetSettings(false, true, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
-				SleepMs(250);
+				SettleMs(250);
 
 				auto st2H = CaptureState();
 				t.Check(st2H.graph3P.rt == 6 && st2H.graph3P.mode == 0,
 					"Dual2H setup: expected initial 2H grip (rt=6, mode=0)");
 
 				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
-				SleepMs(400);
+				SettleMs(400);
 
 				auto stDual = CaptureState();
 				t.Check(stDual.rightForm == kIronWarhammer && stDual.leftForm == kIronGreatsword,
@@ -3441,14 +3552,14 @@ namespace GripSwitchTests
 
 				// B. Sheathe and back-draw with bSheathOnHip=false
 				DrawAndWait(false);
-				SleepMs(400);
+				SettleMs(400);
 				auto stSheathed = CaptureState();
 				t.Check(stSheathed.bones3P.weaponBack > 0, "Dual2H sheathed: right Warhammer missing from WeaponBack");
 				t.CheckRenderedModels(stSheathed, "Dual2H sheathed");
 
 				const auto drawMark = EventMark();
 				DrawAndWait(true);
-				SleepMs(400);
+				SettleMs(400);
 				auto evs = GetEventsSnapshot();
 				std::int32_t drawRt = -1;
 				for (std::size_t i = drawMark; i < evs.size(); ++i) {
@@ -3469,7 +3580,7 @@ namespace GripSwitchTests
 
 				// C. Unequip left 2H -> auto-revert right 2H back to 2H grip
 				UnequipItemAndWait(kIronGreatsword, kLeftHandSlot);
-				SleepMs(600);
+				SettleMs(600);
 				auto stRev = CaptureState();
 				t.Check(stRev.rightForm == kIronWarhammer && stRev.leftForm == kIronWarhammer,
 					"Dual2H unequip left: expected Warhammer in 2H (both hands)");
@@ -3482,9 +3593,9 @@ namespace GripSwitchTests
 
 				// D. Unequip right 2H while dual-wielding -> Fist (R) + 2H (L)
 				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
-				SleepMs(400);
+				SettleMs(400);
 				UnequipItemAndWait(kIronWarhammer, kRightHandSlot);
-				SleepMs(400);
+				SettleMs(400);
 				auto stFistLeft = CaptureState();
 				t.Check(stFistLeft.rightForm == 0 && stFistLeft.leftForm == kIronGreatsword,
 					"Dual2H unequip right: expected Fist (R) + Greatsword (L)");
@@ -3495,12 +3606,12 @@ namespace GripSwitchTests
 
 				// E. Manual toggle (G) while dual-wielding -> unequips left 2H, reverts right 2H
 				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
-				SleepMs(400);
+				SettleMs(400);
 				auto stBeforeToggle = CaptureState();
 				t.Check(stBeforeToggle.rightForm == kIronWarhammer && stBeforeToggle.leftForm == kIronGreatsword,
 					"Dual2H re-equip right: expected Warhammer (R) + Greatsword (L)");
 				ToggleGrip();
-				SleepMs(1000);
+				SettleMs(1000);
 				auto stToggled = CaptureState();
 				t.Check(stToggled.rightForm == kIronWarhammer && stToggled.leftForm == kIronWarhammer,
 					"Dual2H manual G toggle: expected left 2H unequipped and Warhammer in 2H");
@@ -3516,7 +3627,7 @@ namespace GripSwitchTests
 				ResetPlayerClean();
 				SetSettings(false, true, false);
 				CastBoundSpell(kBoundBattleaxeSpell, false);
-				SleepMs(300);
+				SettleMs(300);
 
 				auto stInit = CaptureState();
 				t.Check(stInit.rightForm == kBoundBattleaxe && stInit.graph3P.mode == 0,
@@ -3527,7 +3638,7 @@ namespace GripSwitchTests
 					SetMoveVec(0.0f, 1.0f, true);
 					SleepMs(250);
 					EquipItem(kIronWarhammer, kLeftHandSlot);
-					SleepMs(600);
+					SettleMs(600);
 					auto stRun = CaptureState();
 					SetMoveVec(0.0f, 0.0f, true);
 
@@ -3550,7 +3661,7 @@ namespace GripSwitchTests
 					SetMoveVec(0.0f, 1.0f, true);
 					SleepMs(200);
 					UnequipItem(kIronWarhammer, kLeftHandSlot);
-					SleepMs(650);
+					SettleMs(650);
 					auto stRev = CaptureState();
 					SetMoveVec(0.0f, 0.0f, true);
 					t.Check(stRev.rightForm == kBoundBattleaxe && stRev.leftForm == kBoundBattleaxe && stRev.graph3P.mode == 0,
@@ -3564,9 +3675,9 @@ namespace GripSwitchTests
 				ResetPlayerClean();
 				SetSettings(false, true, false, false);
 				EquipItem(kIronWarhammer, kLeftHandSlot);
-				SleepMs(300);
+				SettleMs(300);
 				DrawAndWait(true);
-				SleepMs(300);
+				SettleMs(300);
 				auto stOff = CaptureState();
 				t.Check(stOff.modState.leftTracked == 0 && stOff.graph3P.mode == 0,
 					"LH2H toggle OFF: expected leftTracked=0 and 2H mode=0, got leftTracked=" +
@@ -3591,10 +3702,10 @@ namespace GripSwitchTests
 				});
 				SleepMs(150);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 				EquipItem(kIronWarhammer, kLeftHandSlot);
-				SleepMs(450);
+				SettleMs(450);
 				auto stSame = CaptureState();
 				t.Check(stSame.rightForm == kIronWarhammer && stSame.leftForm == kIronWarhammer &&
 				        stSame.graph3P.mode == 1 && stSame.modState.leftTracked == kIronWarhammer,
@@ -3606,7 +3717,7 @@ namespace GripSwitchTests
 
 				// Unequip left copy -> must auto-revert right copy to 2H cleanly.
 				UnequipItem(kIronWarhammer, kLeftHandSlot);
-				SleepMs(550);
+				SettleMs(550);
 				auto stRev = CaptureState();
 				t.Check(stRev.rightForm == kIronWarhammer && stRev.graph3P.mode == 0 && stRev.modState.leftTracked == 0,
 					"Same-FormID dual 2H unequip left: expected right Warhammer reverted to 2H mode=0, leftTracked=0");
@@ -3615,9 +3726,9 @@ namespace GripSwitchTests
 
 				// Re-equip 2nd copy in left, then manual G toggle -> must revert to 2H cleanly.
 				EquipItem(kIronWarhammer, kLeftHandSlot);
-				SleepMs(450);
+				SettleMs(450);
 				ToggleGrip();
-				SleepMs(550);
+				SettleMs(550);
 				auto stTog = CaptureState();
 				t.Check(stTog.rightForm == kIronWarhammer && stTog.graph3P.mode == 0 && stTog.modState.leftTracked == 0,
 					"Same-FormID dual 2H manual G: expected reverted to 2H mode=0, leftTracked=0");
@@ -3664,7 +3775,7 @@ namespace GripSwitchTests
 				// L-then-R: equip 1st Iron Greatsword in Left Hand, open InventoryMenu, click Right (LMB)
 				// which Skyrim emits as UnequipObject -> must redirect to EquipObject(RightHand).
 				EquipItem(kIronGreatsword, kLeftHandSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 				setInvMenu(true);
 				simMenuClick(0); // LMB -> Right Hand
@@ -3721,7 +3832,7 @@ namespace GripSwitchTests
 				ResetPlayerClean();
 				SetSettings(false, true, false, true);
 				EquipItem(kIronGreatsword, kBothHandsSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
 				setInvMenu(true);
 				simMenuClick(1); // RMB -> Left Hand
@@ -3754,15 +3865,15 @@ namespace GripSwitchTests
 					SleepMs(200);
 					DrawAndWait(true);
 					EquipItem(kIronGreatsword, kLeftHandSlot);
-					SleepMs(450);
+					SettleMs(450);
 
 					DrawAndWait(false);
-					SleepMs(350);
+					SettleMs(350);
 					auto stSheathed = CaptureState();
 					t.Check(stSheathed.weaponState == 0, pfx + ": expected sheathed ws=0");
 
 					DrawAndWait(true);
-					SleepMs(450);
+					SettleMs(450);
 					auto stDrawn = CaptureState();
 					t.Check(stDrawn.weaponState == 3 && stDrawn.graph3P.mode == 1 &&
 					        stDrawn.rightForm == kIronWarhammer && stDrawn.leftForm == kIronGreatsword &&
@@ -3782,7 +3893,7 @@ namespace GripSwitchTests
 				SleepMs(200);
 				DrawAndWait(true);
 				ToggleGrip();
-				SleepMs(300);
+				SettleMs(300);
 				RunOnGameThread([] {
 					auto* player = RE::PlayerCharacter::GetSingleton();
 					auto* flames = RE::TESForm::LookupByID<RE::SpellItem>(kFlamesSpell);
@@ -3807,9 +3918,9 @@ namespace GripSwitchTests
 				EquipItem(kIronWarhammer, kBothHandsSlot);
 				SleepMs(200);
 				DrawAndWait(true);
-				SleepMs(250);
+				SettleMs(250);
 				EquipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(450);
+				SettleMs(450);
 				UnequipSpell(kFlamesSpell, kLeftHandSlot);
 				for (int w = 0; w < 50; ++w) {
 					SleepMs(50);
@@ -3847,11 +3958,11 @@ namespace GripSwitchTests
 				EquipItem(kIronWarhammer, kBothHandsSlot);
 				SleepMs(200);
 				DrawAndWait(false);
-				SleepMs(250);
+				SettleMs(250);
 				EquipSpell(kFlamesSpell, kLeftHandSlot);
-				SleepMs(250);
+				SettleMs(250);
 				DrawAndWait(true);
-				SleepMs(450);
+				SettleMs(450);
 				UnequipSpell(kFlamesSpell, kLeftHandSlot);
 				for (int w = 0; w < 50; ++w) {
 					SleepMs(50);
@@ -3987,7 +4098,7 @@ namespace GripSwitchTests
 							menuUnequipClick(weapId, leftFirst ? 0 : 1);
 							if (!startDrawn) {
 								DrawAndWait(true);
-								SleepMs(400);
+								SettleMs(400);
 							}
 							checkDualAnimHealth(pfx + " [idle]", weapId);
 							t.CheckCanSwing(pfx + " [R-swing]", true);
@@ -4011,7 +4122,7 @@ namespace GripSwitchTests
 					if (fromSpells) {
 						EquipSpell(kFlamesSpell, kLeftHandSlot);
 						EquipSpell(kFlamesSpell, kRightHandSlot);
-						SleepMs(300);
+						SettleMs(300);
 					}
 					DrawAndWait(true);
 					setInvMenu(true);
@@ -4095,7 +4206,7 @@ namespace GripSwitchTests
 					setupDualGS();
 					EquipSpell(kFlamesSpell, kRightHandSlot);
 					EquipSpell(kFlamesSpell, kLeftHandSlot);
-					SleepMs(700);
+					SettleMs(700);
 					auto stBothRL = CaptureState();
 					t.Check(stBothRL.rightForm == kFlamesSpell,
 						"dual-same-2H -> R+L Flames: right hand should hold Flames");
@@ -4116,7 +4227,7 @@ namespace GripSwitchTests
 					setupDualGS();
 					EquipSpell(kFlamesSpell, kLeftHandSlot);
 					EquipSpell(kFlamesSpell, kRightHandSlot);
-					SleepMs(700);
+					SettleMs(700);
 					auto stBothLR = CaptureState();
 					t.Check(stBothLR.rightForm == kFlamesSpell && stBothLR.leftForm == kFlamesSpell,
 						"dual-same-2H -> L+R Flames: both hands should hold Flames");
@@ -4134,7 +4245,7 @@ namespace GripSwitchTests
 					// 3. Right-only Flames (MagicMenu): right holds Flames (no stuck weapon), left preserves Greatsword (lt=1)
 					setupDualGS();
 					EquipSpell(kFlamesSpell, kRightHandSlot);
-					SleepMs(700);
+					SettleMs(700);
 					auto stRightOnly = CaptureState();
 					t.Check(stRightOnly.rightForm == kFlamesSpell,
 						"dual-same-2H -> R-only Flames: right hand should hold Flames");
@@ -4154,7 +4265,7 @@ namespace GripSwitchTests
 					// 4. Left-only Flames: right stays Iron Greatsword in 1H grip, left holds Flames
 					setupDualGS();
 					EquipSpell(kFlamesSpell, kLeftHandSlot);
-					SleepMs(600);
+					SettleMs(600);
 					auto stLeftOnly = CaptureState();
 					t.Check(stLeftOnly.rightForm == kIronGreatsword,
 						"dual-same-2H -> L-only Flames: right hand should stay Iron Greatsword");
@@ -4171,7 +4282,7 @@ namespace GripSwitchTests
 					// 5. 1H right weapon (Iron Dagger) replace: right holds Dagger, left preserves Iron Greatsword
 					setupDualGS();
 					EquipItem(kIronDagger, kRightHandSlot);
-					SleepMs(600);
+					SettleMs(600);
 					auto stDagger = CaptureState();
 					t.Check(stDagger.rightForm == kIronDagger && stDagger.leftForm == kIronGreatsword,
 						"dual-same-2H -> R Iron Dagger: right=Dagger left=Iron Greatsword");
@@ -4184,7 +4295,7 @@ namespace GripSwitchTests
 					// 6. Bow replace: cleanly clears both hands and entries
 					setupDualGS();
 					EquipItem(kHuntingBow, kBothHandsSlot);
-					SleepMs(600);
+					SettleMs(600);
 					auto stBow = CaptureState();
 					t.Check(stBow.rightForm == kHuntingBow && stBow.rightEntryForm == kHuntingBow,
 						"dual-same-2H -> Hunting Bow: right hand should hold Bow");
@@ -4206,7 +4317,7 @@ namespace GripSwitchTests
 								DrawAndWait(true);
 								if (src[0] == '2') {
 									EquipItem(kIronSword, kLeftHandSlot);
-									SleepMs(500);
+									SettleMs(500);
 								}
 							}
 							SetMoveVec(0.0f, 1.0f, true);
@@ -4376,7 +4487,7 @@ namespace GripSwitchTests
 
 				auto probeRunningUnsheathe = [&](const std::string& a_label, bool a_expectBackDraw = true) {
 					DrawAndWait(false);
-					SleepMs(300);
+					SettleMs(300);
 					SetMoveVec(0.0f, 1.0f, true);
 					SleepMs(250);
 					const auto t0 = NowMs();
@@ -4450,7 +4561,7 @@ namespace GripSwitchTests
 				DrawAndWait(true);
 				SleepMs(200);
 				EquipItemAndWait(kIronDagger, kLeftHandSlot);
-				SleepMs(300);
+				SettleMs(300);
 				probeRunningUnsheathe("1H_GS_plus_Dagger");
 
 				// 3. 2x Iron Greatsword (sheathed deferred auto-grip + 2 cycles running unsheathe)
@@ -4477,7 +4588,7 @@ namespace GripSwitchTests
 			return suite;
 		}
 
-		void WriteResultsJson(const std::vector<TestResult>& a_results, bool a_complete)
+		void WriteResultsJson(const std::vector<TestResult>& a_results, bool a_complete, bool a_stoppedEarly = false)
 		{
 			std::ofstream out(g_cfg.resultsPath, std::ios::trunc);
 			if (!out.is_open()) {
@@ -4491,9 +4602,28 @@ namespace GripSwitchTests
 			}
 			out << "{\n";
 			out << "  \"complete\": " << (a_complete ? "true" : "false") << ",\n";
+			out << "  \"stopped_early\": " << (a_stoppedEarly ? "true" : "false") << ",\n";
 			out << "  \"save\": \"" << JsonEscape(g_cfg.saveName) << "\",\n";
 			out << "  \"passed\": " << passed << ",\n";
 			out << "  \"failed\": " << failed << ",\n";
+			{
+				std::vector<std::pair<std::uint32_t, WaitSite>> sites;
+				{
+					std::lock_guard lock(g_waitMutex);
+					sites.assign(g_waitSites.begin(), g_waitSites.end());
+				}
+				std::ranges::sort(sites, [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+				if (sites.size() > 25) {
+					sites.resize(25);
+				}
+				out << "  \"wait_hotspots\": [\n";
+				for (std::size_t i = 0; i < sites.size(); ++i) {
+					const auto& [line, site] = sites[i];
+					out << "    {\"line\": " << line << ", \"ms\": " << site.ms << ", \"calls\": " << site.calls
+					    << ", \"capped\": " << site.capped << "}" << (i + 1 < sites.size() ? "," : "") << "\n";
+				}
+				out << "  ],\n";
+			}
 			out << "  \"tests\": [\n";
 			for (std::size_t i = 0; i < a_results.size(); ++i) {
 				const auto& r = a_results[i];
@@ -4501,6 +4631,7 @@ namespace GripSwitchTests
 				out << "      \"name\": \"" << JsonEscape(r.name) << "\",\n";
 				out << "      \"passed\": " << (r.passed ? "true" : "false") << ",\n";
 				out << "      \"duration_ms\": " << r.durationMs << ",\n";
+				out << "      \"wait_ms\": " << r.waitMs << ",\n";
 				out << "      \"failures\": [\n";
 				for (std::size_t j = 0; j < r.failures.size(); ++j) {
 					const auto& f = r.failures[j];
@@ -4589,24 +4720,38 @@ namespace GripSwitchTests
 				runnable.push_back({ tc.name + "_moving", tc.fn, true, false });
 			}
 
+			static constexpr std::string_view kSmokeTests[] = {
+				"01_control_2h_warhammer",
+				"03_manual_warhammer_hip",
+				"04_manual_warhammer_back",
+				"07_auto_grip_torch",
+				"09_auto_grip_spell",
+				"11_bound_2h_manual_and_spell",
+				"23_bound_2h_torch_and_spell_sheathe_dispel",
+				"24_locomotion_transitions_static_and_bound",
+				"35_dual_wield_2h_and_auto_grip",
+				"40_unsheathe_locomotion_no_tpose",
+			};
+			const auto filters = SplitCsv(ToLower(g_cfg.filter));
+			auto selected = [&](const RunEntry& a_entry) {
+				if (!g_cfg.tests.empty()) {
+					return std::ranges::find(g_cfg.tests, a_entry.name) != g_cfg.tests.end();
+				}
+				if (g_cfg.tier == "smoke" && (a_entry.locomotion || a_entry.firstPerson ||
+												 std::ranges::find(kSmokeTests, a_entry.name) == std::ranges::end(kSmokeTests))) {
+					return false;
+				}
+				const auto lowerName = ToLower(a_entry.name);
+				return filters.empty() || std::ranges::any_of(filters, [&](const std::string& f) {
+					return lowerName.find(f) != std::string::npos;
+				});
+			};
+
 			std::vector<TestResult> results;
+			bool                    stoppedEarly = false;
 			for (auto& tc : runnable) {
-				if (!g_cfg.filter.empty()) {
-					const auto lowerName = ToLower(tc.name);
-					bool matched = false;
-					std::size_t pos = 0;
-					while (pos <= g_cfg.filter.size()) {
-						const auto comma = g_cfg.filter.find(',', pos);
-						const auto tok = ToLower(g_cfg.filter.substr(
-							pos, comma == std::string::npos ? std::string::npos : comma - pos));
-						if (!tok.empty() && lowerName.find(tok) != std::string::npos) {
-							matched = true;
-							break;
-						}
-						if (comma == std::string::npos) break;
-						pos = comma + 1;
-					}
-					if (!matched) continue;
+				if (!selected(tc)) {
+					continue;
 				}
 				g_locomotionMode.store(tc.locomotion, std::memory_order_release);
 				g_firstPersonMode.store(tc.firstPerson, std::memory_order_release);
@@ -4618,6 +4763,7 @@ namespace GripSwitchTests
 				}
 				TestContext ctx;
 				ctx.result.name = tc.name;
+				g_testWaitMs.store(0, std::memory_order_relaxed);
 				const auto t0 = NowMs();
 				try {
 					tc.fn(ctx);
@@ -4635,15 +4781,23 @@ namespace GripSwitchTests
 					}
 				}
 				ctx.result.durationMs = NowMs() - t0;
-				SKSE::log::info("[TEST {}] {} ({} ms)", ctx.result.passed ? "PASS" : "FAIL", tc.name, ctx.result.durationMs);
+				ctx.result.waitMs = g_testWaitMs.load(std::memory_order_relaxed);
+				SKSE::log::info("[TEST {}] {} ({} ms, waited {} ms)", ctx.result.passed ? "PASS" : "FAIL", tc.name,
+					ctx.result.durationMs, ctx.result.waitMs);
+				const bool failed = !ctx.result.passed;
 				results.push_back(std::move(ctx.result));
 				WriteResultsJson(results, false);
+				if (failed && g_cfg.failFast) {
+					stoppedEarly = true;
+					SKSE::log::info("fail-fast: stopping after {}", tc.name);
+					break;
+				}
 			}
 
 			g_locomotionMode.store(false, std::memory_order_release);
 			g_firstPersonMode.store(false, std::memory_order_release);
 			ResetPlayerClean();
-			WriteResultsJson(results, true);
+			WriteResultsJson(results, true, stoppedEarly);
 
 			if (g_cfg.exitAfter) {
 				SleepMs(300);
@@ -4713,9 +4867,12 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 		SKSE::log::info("GripSwitchTests dormant (no {})", GripSwitchTests::kConfigPath);
 		return true;
 	}
-	SKSE::log::info("GripSwitchTests armed: save='{}' filter='{}' results='{}'",
+	SKSE::log::info("GripSwitchTests armed: save='{}' tier={} filter='{}' tests={} fail_fast={} results='{}'",
 		GripSwitchTests::g_cfg.saveName,
+		GripSwitchTests::g_cfg.tier,
 		GripSwitchTests::g_cfg.filter,
+		GripSwitchTests::g_cfg.tests.size(),
+		GripSwitchTests::g_cfg.failFast,
 		GripSwitchTests::g_cfg.resultsPath);
 	if (auto* msg = SKSE::GetMessagingInterface()) {
 		msg->RegisterListener(GripSwitchTests::MessageHandler);

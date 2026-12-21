@@ -3,13 +3,17 @@
 
 Requires an explicit --save <name> (no hardcoded character or save).
 Use --list-saves to inspect available Skyrim SE saves.
+
+There is no overall timeout: the runner waits until the game quits after the last test, or reports
+partial results if the game exits early (crash). Each in-game wait has its own cap that fails the
+check instead of hanging.
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -71,14 +75,43 @@ def kill_skyrim() -> None:
     )
 
 
-def skyrim_running() -> bool:
+def skyrim_pid() -> int | None:
     r = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", "(Get-Process SkyrimSE -ErrorAction SilentlyContinue) -ne $null"],
+        ["tasklist", "/FI", "IMAGENAME eq SkyrimSE.exe", "/FO", "CSV", "/NH"],
         capture_output=True,
         text=True,
         check=False,
     )
-    return r.stdout.strip().lower() == "true"
+    for line in r.stdout.splitlines():
+        cols = [c.strip('"') for c in line.split('","')]
+        if len(cols) > 1 and cols[0].lower() == "skyrimse.exe":
+            return int(cols[1])
+    return None
+
+
+def wait_for_exit(pid: int) -> None:
+    """Block until the process exits (no timeout)."""
+    SYNCHRONIZE = 0x00100000
+    INFINITE = 0xFFFFFFFF
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+    if not handle:
+        return
+    try:
+        kernel32.WaitForSingleObject(handle, INFINITE)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def failed_test_names(results_path: Path) -> list[str]:
+    if not results_path.is_file():
+        raise SystemExit(f"--rerun-failed: no previous results at {results_path}")
+    data = json.loads(results_path.read_text(encoding="utf-8"))
+    return [tc["name"] for tc in data.get("tests", []) if not tc.get("passed")]
 
 
 def print_report(data: dict) -> int:
@@ -88,7 +121,7 @@ def print_report(data: dict) -> int:
     print(f"\nGripSwitch Test Results (save={data.get('save', '?')}): {passed} passed, {failed} failed\n")
     for tc in tests:
         status = "PASS" if tc["passed"] else "FAIL"
-        print(f"  [{status}] {tc['name']} ({tc.get('duration_ms', 0)} ms)")
+        print(f"  [{status}] {tc['name']} ({tc.get('duration_ms', 0)} ms, waited {tc.get('wait_ms', 0)} ms)")
         for f in tc.get("failures", []):
             print(f"         -> {f['message']}")
             st = f.get("state", {})
@@ -108,6 +141,17 @@ def print_report(data: dict) -> int:
             evs = f.get("events", [])
             if evs:
                 print(f"            events(last 8)={evs[-8:]}")
+    if data.get("stopped_early"):
+        print("\n  (stopped at first failure: --fail-fast)")
+    total_ms = sum(tc.get("duration_ms", 0) for tc in tests)
+    wait_ms = sum(tc.get("wait_ms", 0) for tc in tests)
+    if total_ms:
+        print(f"\n  Test time: {total_ms / 1000:.0f}s, of which in waits: {wait_ms / 1000:.0f}s")
+    hotspots = data.get("wait_hotspots", [])
+    if hotspots:
+        print("  Top waits (tests/plugin/test_runner.cpp line: total, calls, ran to cap):")
+        for h in hotspots[:10]:
+            print(f"    {h['line']}: {h['ms'] / 1000:.1f}s, {h['calls']} calls, {h['capped']} capped")
     return 0 if failed == 0 and passed > 0 else 1
 
 
@@ -115,10 +159,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run GripSwitch automated in-game tests.")
     parser.add_argument("--save", help="Exact Skyrim SE save name (without .ess) to load dynamically.")
     parser.add_argument("--list-saves", action="store_true", help="List available saves and exit.")
-    parser.add_argument("--filter", default="", help="Optional substring filter on test names.")
+    parser.add_argument("--filter", default="", help="Comma-separated substrings of test names (area runs, e.g. bound,sheath).")
+    parser.add_argument(
+        "--tier",
+        choices=("smoke", "full"),
+        default="full",
+        help="smoke: one 3P test per area; full: every test in 3P, 1P and moving (default).",
+    )
+    parser.add_argument("--rerun-failed", action="store_true", help="Run only the tests that failed in the last results.")
+    parser.add_argument("--fail-fast", action="store_true", help="Stop after the first failing test.")
     parser.add_argument("--no-exit", action="store_true", help="Leave Skyrim running after tests complete.")
     parser.add_argument("--no-build", action="store_true", help="Skip building and deploying DLLs.")
-    parser.add_argument("--timeout", type=int, default=600, help="Overall timeout in seconds (default: 600).")
     parser.add_argument("--skyrim-dir", type=Path, default=DEFAULT_SKYRIM_DIR)
     parser.add_argument("--saves-dir", type=Path, default=DEFAULT_SAVES_DIR)
     args = parser.parse_args()
@@ -140,6 +191,13 @@ def main() -> int:
     cfg_path = plugins_dir / "GripSwitchTests.cfg"
     results_path = REPO_ROOT / "tests" / "results.json"
 
+    rerun: list[str] = []
+    if args.rerun_failed:
+        rerun = failed_test_names(results_path)
+        if not rerun:
+            print("No failed tests in the last results; nothing to rerun.")
+            return 0
+
     kill_skyrim()
     time.sleep(0.5)
 
@@ -152,6 +210,9 @@ def main() -> int:
     cfg_lines = [
         f"save={save_name}",
         f"filter={args.filter}",
+        f"tier={args.tier}",
+        f"tests={','.join(rerun)}",
+        f"fail_fast={'1' if args.fail_fast else '0'}",
         f"results={results_path}",
         f"exit_after={'0' if args.no_exit else '1'}",
     ]
@@ -162,36 +223,38 @@ def main() -> int:
         if not skse_loader.is_file():
             raise SystemExit(f"SKSE loader not found: {skse_loader}")
 
-        print(f"Launching Skyrim SE via SKSE (save={save_name}, filter={args.filter or '*'})...")
-        subprocess.Popen([str(skse_loader)], cwd=str(args.skyrim_dir))
+        what = f"{len(rerun)} failed test(s)" if rerun else f"tier={args.tier}, filter={args.filter or '*'}"
+        print(f"Launching Skyrim SE via SKSE (save={save_name}, {what})...", flush=True)
+        # The loader starts the game and exits once SKSE is injected.
+        subprocess.run([str(skse_loader)], cwd=str(args.skyrim_dir), check=False)
+        pid = skyrim_pid()
+        if pid is None:
+            print("ERROR: SkyrimSE.exe did not start.", file=sys.stderr)
+            return 2
 
-        deadline = time.time() + args.timeout
-        saw_process = False
-        while time.time() < deadline:
-            if results_path.is_file():
-                try:
-                    partial = json.loads(results_path.read_text(encoding="utf-8"))
-                    if partial.get("complete", False):
-                        time.sleep(0.3)
-                        break
-                except (OSError, json.JSONDecodeError):
-                    pass
-            running = skyrim_running()
-            if running:
-                saw_process = True
-            elif saw_process:
+        if args.no_exit:
+            # The game stays up: watch for the final results instead of the process.
+            while True:
                 if results_path.is_file():
-                    print("WARNING: SkyrimSE.exe exited before completing all tests; showing partial results:")
+                    try:
+                        if json.loads(results_path.read_text(encoding="utf-8")).get("complete", False):
+                            break
+                    except (OSError, json.JSONDecodeError):
+                        pass
+                if skyrim_pid() is None:
                     break
-                print("ERROR: SkyrimSE.exe exited before writing test results!", file=sys.stderr)
-                return 2
-            time.sleep(1.0)
+                time.sleep(1.0)
         else:
-            print(f"ERROR: Timed out after {args.timeout}s waiting for {results_path}", file=sys.stderr)
-            kill_skyrim()
-            return 3
+            wait_for_exit(pid)
 
+        if not results_path.is_file():
+            print("ERROR: SkyrimSE.exe exited before writing test results!", file=sys.stderr)
+            return 2
         data = json.loads(results_path.read_text(encoding="utf-8"))
+        if not data.get("complete", False):
+            print("WARNING: SkyrimSE.exe exited before completing all tests; showing partial results:")
+            print_report(data)
+            return 2
         return print_report(data)
     finally:
         # Remove trigger cfg so normal manual launches stay dormant
