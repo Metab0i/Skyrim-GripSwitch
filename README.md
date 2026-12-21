@@ -4,7 +4,7 @@
 
 SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows players to switch an equipped two-handed weapon (physical or bound) between two-handed and one-handed grips without sheathing or re-equipping, and to wield two-handed weapons in the left hand or dual-wield two-handed weapons, freeing the left hand for spells, shields, torches, or off-hand weapons.
 
-[![GripSwitch Demo](https://img.youtube.com/vi/EC714w_2API/hqdefault.jpg)](https://youtu.be/EC714w_2API)
+[![GripSwitch Demo](https://img.youtube.com/vi/BWPxGEaJ6Bc/hqdefault.jpg)](https://youtu.be/BWPxGEaJ6Bc)
 
 ## Features
 
@@ -60,7 +60,7 @@ bDebugLogging = false
 
 When toggling a two-handed weapon to one-handed grip, GripSwitch updates player state in place without unequipping/re-equipping and without persistently mutating `TESObjectWEAP`:
 
-1. **Behavior graph & sheath node**: sets `iGripSwitchMode = 1` and notifies `GripSwitchEvent` (driven by the included `GripSwitch` Nemesis behavior patch), updates hand graph variables so the weapon stays in the right hand with full 1H idle, locomotion, block, and attack animations, and moves the sheathed weapon node between hip (1H) and back (2H) according to `bSheathOnHip`.
+1. **Behavior graph & sheath node**: sets `iGripSwitchMode = 1` and notifies `GripSwitchTo1H` / `GripSwitchTo2H` (driven by the included `GripSwitch` Nemesis behavior patch), updates hand graph variables so the weapon stays in the right hand with full 1H idle, locomotion, block, and attack animations, and moves the sheathed weapon node between hip (1H) and back (2H) according to `bSheathOnHip`.
 2. **Player-only hooks (zero NPC impact)**: shifts only the player's `AIProcess::equippedForms` from `BothHands` to `RightHand` and clears `AIProcess::equippedObjects[kLeft]`. Runtime hooks handle the rest strictly for the player:
    - `OpenAnimationReplacer` (`IsEquippedTypeCondition::EvaluateImpl`): reports 1H weapon type for the player so modded OAR 1H animations apply without affecting NPCs.
    - `PlayerCharacter::ActorValueOwner::GetActorValue` (`kWeaponSpeedMult` / `kLeftWeaponSpeedMult`) & `hkbClipGenerator::Activate`: scales both normal and unbound power-attack swing speeds so 2H weapons keep their original 2H swing speed in right-hand 1H, left-hand 2H, and dual-wield attacks.
