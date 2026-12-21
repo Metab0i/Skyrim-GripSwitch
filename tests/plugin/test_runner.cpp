@@ -273,6 +273,8 @@ namespace GripSwitchTests
 			int                        weaponState{ 0 };
 			std::uint32_t              rightForm{ 0 };
 			std::uint32_t              leftForm{ 0 };
+			std::uint32_t              rightEntryForm{ 0 };
+			std::uint32_t              leftEntryForm{ 0 };
 			std::string                rightName;
 			std::string                leftName;
 			bool                       rightIsWeapon{ false };
@@ -368,6 +370,60 @@ namespace GripSwitchTests
 			return st;
 		}
 
+		std::mutex  g_extraInvMutex;
+		std::string g_extraInvError;
+
+		void RecordExtraInvError(const std::string& a_err)
+		{
+			std::scoped_lock lk(g_extraInvMutex);
+			if (g_extraInvError.empty()) {
+				g_extraInvError = a_err;
+				SKSE::log::error("[EXTRA-UAF] {}", a_err);
+			}
+		}
+
+		void ValidateHandExtraLists(RE::PlayerCharacter* a_player)
+		{
+			if (!a_player) return;
+			auto* inv = a_player->GetInventoryChanges();
+			auto* re = a_player->GetEquippedEntryData(false);
+			auto* le = a_player->GetEquippedEntryData(true);
+			auto checkEntry = [&](const char* a_hand, RE::InventoryEntryData* a_entry) {
+				if (!a_entry || !a_entry->object || !a_entry->extraLists) return;
+				// Skip bound weapons (temporary forms created outside standard entryList extras)
+				if (auto* w = a_entry->object->As<RE::TESObjectWEAP>(); w && w->IsBound()) return;
+				std::vector<RE::ExtraDataList*> liveExtras;
+				if (inv && inv->entryList) {
+					for (auto* ie : *inv->entryList) {
+						if (!ie || ie->object != a_entry->object || !ie->extraLists) continue;
+						for (auto* xl : *ie->extraLists) {
+							if (xl) liveExtras.push_back(xl);
+						}
+					}
+				}
+				for (auto* xl : *a_entry->extraLists) {
+					if (!xl) continue;
+					if (std::find(liveExtras.begin(), liveExtras.end(), xl) == liveExtras.end()) {
+						RecordExtraInvError(std::string("dangling ") + a_hand + " ExtraDataList* on '" +
+							(a_entry->object->GetName() ? a_entry->object->GetName() : "?") + "' (not in InventoryChanges)");
+					}
+				}
+			};
+			checkEntry("rightHand", re);
+			checkEntry("leftHand", le);
+			if (re && le && re->object && re->object == le->object && re->extraLists && le->extraLists) {
+				for (auto* rx : *re->extraLists) {
+					if (!rx) continue;
+					for (auto* lx : *le->extraLists) {
+						if (lx && lx == rx) {
+							RecordExtraInvError(std::string("rightHand and leftHand share identical ExtraDataList* on '") +
+								(re->object->GetName() ? re->object->GetName() : "?") + "'");
+						}
+					}
+				}
+			}
+		}
+
 		StateSnapshot CaptureState()
 		{
 			return RunOnGameThread([]() -> StateSnapshot {
@@ -377,6 +433,7 @@ namespace GripSwitchTests
 					return s;
 				}
 				s.weaponState = static_cast<int>(player->AsActorState()->GetWeaponState());
+				s.modState = QueryModStateOnGameThread();
 				auto* r = player->GetEquippedObject(false);
 				if (r) {
 					s.rightForm = r->GetFormID();
@@ -390,11 +447,18 @@ namespace GripSwitchTests
 				if (auto* l = player->GetEquippedObject(true)) {
 					s.leftForm = l->GetFormID();
 					s.leftName = l->GetName() ? l->GetName() : "";
-					if (l != r) {
+					if (l != r || (s.modState.leftTracked != 0 && l->GetFormID() == s.modState.leftTracked)) {
 						s.leftIsWeapon = l->As<RE::TESObjectWEAP>() != nullptr;
 						s.leftIsShield = l->As<RE::TESObjectARMO>() != nullptr;
 						s.leftIsTorch = l->As<RE::TESObjectLIGH>() != nullptr;
 					}
+				}
+				ValidateHandExtraLists(player);
+				if (auto* re = player->GetEquippedEntryData(false); re && re->object) {
+					s.rightEntryForm = re->object->GetFormID();
+				}
+				if (auto* le = player->GetEquippedEntryData(true); le && le->object) {
+					s.leftEntryForm = le->object->GetFormID();
 				}
 				if (auto* cam = RE::PlayerCamera::GetSingleton()) {
 					s.isFirstPerson = cam->IsInFirstPerson();
@@ -421,7 +485,7 @@ namespace GripSwitchTests
 				s.weaponSpeedMult = player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kWeaponSpeedMult);
 				s.leftWeaponSpeedMult = player->AsActorValueOwner()->GetActorValue(RE::ActorValue::kLeftWeaponSpeedMultiply);
 				player->GetGraphVariableFloat("Speed", s.speed);
-				s.modState = QueryModStateOnGameThread();
+				// modState already captured above before leftIsWeapon check
 
 				RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
 				if (player->GetAnimationGraphManager(mgr) && mgr) {
@@ -820,6 +884,9 @@ namespace GripSwitchTests
 				}
 			});
 			SleepMs(350);
+			if (CaptureState().weaponState != 0) {
+				DrawAndWait(false);
+			}
 			SetCamera(g_firstPersonMode.load(std::memory_order_acquire));
 			SleepMs(100);
 			ClearEvents();
@@ -3611,7 +3678,16 @@ namespace GripSwitchTests
 				});
 				SleepMs(200);
 				setInvMenu(false);
-				SleepMs(450);
+				SleepMs(250);
+				for (int w = 0; w < 55; ++w) {
+					auto stPoll = CaptureState();
+					if (stPoll.graph3P.mode == 1 &&
+					    !ClipsContainAny(stPoll.graph3P.clips, { "2hc_equip", "2hw_equip", "2hm_equip", "1hm_equip" })) {
+						break;
+					}
+					SleepMs(50);
+				}
+				SleepMs(150);
 				auto stStackLR = CaptureState();
 				t.Check(stStackLR.rightForm == kIronGreatsword && stStackLR.leftForm == kIronGreatsword &&
 				        stStackLR.graph3P.mode == 1 && stStackLR.modState.leftTracked == kIronGreatsword,
@@ -3855,7 +3931,17 @@ namespace GripSwitchTests
 					});
 					SleepMs(180);
 					setInvMenu(false);
-					SleepMs(450);
+					SleepMs(250);
+					for (int w = 0; w < 60; ++w) {
+						auto stPoll = CaptureState();
+						if (stPoll.weaponState == 0 ||
+						    (stPoll.weaponState == 3 && stPoll.graph3P.mode == 1 &&
+						     !ClipsContainAny(stPoll.graph3P.clips, { "2hc_equip", "2hw_equip", "2hm_equip", "1hm_equip" }))) {
+							break;
+						}
+						SleepMs(50);
+					}
+					SleepMs(250);
 				};
 				auto checkDualAnimHealth = [&](const std::string& a_pfx, RE::FormID a_id) {
 					auto st = CaptureState();
@@ -3908,12 +3994,256 @@ namespace GripSwitchTests
 							t.CheckCanSwingLeftButton(pfx + " [L-swing]");
 							t.CheckCanDualAttackButton(pfx + " [Dual-swing]");
 
-							// Sheathe and re-draw with both same-FormID 2H equipped
-							DrawAndWait(false);
-							SleepMs(350);
-							DrawAndWait(true);
-							SleepMs(450);
+							// Sheathe and re-draw with both same-FormID 2H equipped (must play 2H back-sheathe/back-draw!)
+							t.CheckSheatheAndUnsheathe(pfx + " [sheathe-draw]", true, false, false);
 							checkDualAnimHealth(pfx + " [post-sheathe-draw]", weapId);
+						}
+					}
+				}
+				// Equipping 2x identical 2H in InventoryMenu while already drawn (from fists or from dual spells):
+				// closing menu must play 2H back-draw (rt=5, mode=0, 2hm_equip) rather than 1H hip-draw (1hm_equip).
+				for (bool fromSpells : { false, true }) {
+				for (bool leftFirst : { false, true }) {
+					const std::string pfx = std::string("2xGreatsword menu-drawn ") +
+						(fromSpells ? "from dual Flames " : "") + (leftFirst ? "L->R" : "R->L");
+					ResetPlayerClean();
+					SetSettings(false, true, false, true);
+					if (fromSpells) {
+						EquipSpell(kFlamesSpell, kLeftHandSlot);
+						EquipSpell(kFlamesSpell, kRightHandSlot);
+						SleepMs(300);
+					}
+					DrawAndWait(true);
+					setInvMenu(true);
+					SleepMs(80);
+					if (leftFirst) {
+						EquipItem(kIronGreatsword, kLeftHandSlot);
+					} else {
+						EquipItem(kIronGreatsword, kBothHandsSlot);
+					}
+					SleepMs(120);
+					simMenuClick(leftFirst ? 0 : 1);
+					RunOnGameThread([] {
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(kIronGreatsword);
+						if (player && obj) {
+							RE::ActorEquipManager::GetSingleton()->UnequipObject(
+								player, obj, nullptr, 1, nullptr, false, false, false, false, nullptr);
+						}
+					});
+					SleepMs(120);
+					const auto markDraw = EventMark();
+					setInvMenu(false);
+					const bool beganDraw = WaitForEvent("BeginWeaponDraw", 1800, markDraw);
+					std::vector<std::string> midClips3P;
+					std::vector<std::string> midClips1P;
+					if (beganDraw) {
+						SleepMs(80);
+						auto stMid = CaptureState();
+						midClips3P = std::move(stMid.graph3P.clips);
+						midClips1P = std::move(stMid.graph1P.clips);
+					}
+					const bool drew = WaitForEvent("weaponDraw", 2500, markDraw);
+					if (drew) {
+						const auto postDraw = EventMark();
+						WaitForEvent("attackStop", 2000, postDraw);
+					}
+					for (int w = 0; w < 60; ++w) {
+						auto stPoll = CaptureState();
+						if (stPoll.weaponState == 3 && stPoll.graph3P.mode == 1 &&
+						    !ClipsContainAny(stPoll.graph3P.clips, { "2hc_equip", "2hw_equip", "2hm_equip", "1hm_equip" })) {
+							break;
+						}
+						SleepMs(50);
+					}
+					SleepMs(250);
+					auto evs = GetEventsSnapshot();
+					std::int32_t drawRt = -1;
+					std::int32_t drawMode = -1;
+					for (std::size_t i = markDraw; i < evs.size(); ++i) {
+						if (evs[i].tag == "BeginWeaponDraw") {
+							drawRt = evs[i].rt;
+							drawMode = evs[i].mode;
+							break;
+						}
+					}
+					t.Check(beganDraw, pfx + ": BeginWeaponDraw did not fire on menu close");
+					t.Check(drawRt == 5 || drawRt == 6,
+						pfx + ": expected 2H back-draw (rt=5/6) on menu close, got rt=" + std::to_string(drawRt));
+					t.Check(drawMode == 0,
+						pfx + ": expected iGripSwitchMode=0 at BeginWeaponDraw, got " + std::to_string(drawMode));
+					const bool saw2HClip = ClipsContainAny(midClips3P, { "2hm_equip", "2hw_equip", "2hc_equip" });
+					const bool saw1HClip = ClipsContainAny(midClips3P, { "1hm_equip" });
+					t.Check(saw2HClip && !saw1HClip,
+						pfx + ": expected 2H equip clip without 1hm_equip on menu close");
+					checkDualAnimHealth(pfx + " [post-menu-draw]", kIronGreatsword);
+				}
+				}
+				// Spell & weapon replacement from same-FormID dual-wield 2H (R+L burst, L+R burst, R-only, L-only, 1H dagger, bow)
+				{
+					auto setupDualGS = [&]() {
+						ResetPlayerClean();
+						SetSettings(false, true, false, true);
+						EquipItem(kIronGreatsword, kBothHandsSlot);
+						SleepMs(200);
+						DrawAndWait(true);
+						menuUnequipClick(kIronGreatsword, 1);
+						SleepMs(400);
+					};
+
+					// 1. Burst R+L Flames (SkyUI favorite group order A): both hands hold Flames, zero weapon models/entries left
+					setupDualGS();
+					EquipSpell(kFlamesSpell, kRightHandSlot);
+					EquipSpell(kFlamesSpell, kLeftHandSlot);
+					SleepMs(700);
+					auto stBothRL = CaptureState();
+					t.Check(stBothRL.rightForm == kFlamesSpell,
+						"dual-same-2H -> R+L Flames: right hand should hold Flames");
+					t.Check(stBothRL.leftForm == kFlamesSpell,
+						"dual-same-2H -> R+L Flames: left hand should hold Flames");
+					t.Check(stBothRL.rightEntryForm == 0 && stBothRL.leftEntryForm == 0,
+						"dual-same-2H -> R+L Flames: middleHigh rightHand/leftHand entries must be null");
+					t.Check(stBothRL.bones3P.weaponHand == 0 && stBothRL.bones1P.weaponHand == 0 &&
+					        stBothRL.bones3P.shield == 0 && stBothRL.bones1P.shield == 0,
+						"dual-same-2H -> R+L Flames: no weapon geometry may remain attached to hands");
+					t.Check(stBothRL.modState.tracked == 0 && stBothRL.modState.leftTracked == 0,
+						"dual-same-2H -> R+L Flames: tracked and leftTracked should both be 0");
+					t.Check(stBothRL.graph3P.rt == 9 && stBothRL.graph3P.lt == 9,
+						"dual-same-2H -> R+L Flames: 3P types should be 9/9");
+					t.CheckRenderedModels(stBothRL, "dual-same-2H -> R+L Flames");
+
+					// 2. Burst L+R Flames (SkyUI favorite group order B): both hands hold Flames, zero weapon models/entries left
+					setupDualGS();
+					EquipSpell(kFlamesSpell, kLeftHandSlot);
+					EquipSpell(kFlamesSpell, kRightHandSlot);
+					SleepMs(700);
+					auto stBothLR = CaptureState();
+					t.Check(stBothLR.rightForm == kFlamesSpell && stBothLR.leftForm == kFlamesSpell,
+						"dual-same-2H -> L+R Flames: both hands should hold Flames");
+					t.Check(stBothLR.rightEntryForm == 0 && stBothLR.leftEntryForm == 0,
+						"dual-same-2H -> L+R Flames: middleHigh rightHand/leftHand entries must be null");
+					t.Check(stBothLR.bones3P.weaponHand == 0 && stBothLR.bones1P.weaponHand == 0 &&
+					        stBothLR.bones3P.shield == 0 && stBothLR.bones1P.shield == 0,
+						"dual-same-2H -> L+R Flames: no weapon geometry may remain attached to hands");
+					t.Check(stBothLR.modState.tracked == 0 && stBothLR.modState.leftTracked == 0,
+						"dual-same-2H -> L+R Flames: tracked and leftTracked should both be 0");
+					t.Check(stBothLR.graph3P.rt == 9 && stBothLR.graph3P.lt == 9,
+						"dual-same-2H -> L+R Flames: 3P types should be 9/9");
+					t.CheckRenderedModels(stBothLR, "dual-same-2H -> L+R Flames");
+
+					// 3. Right-only Flames (MagicMenu): right holds Flames (no stuck weapon), left preserves Greatsword (lt=1)
+					setupDualGS();
+					EquipSpell(kFlamesSpell, kRightHandSlot);
+					SleepMs(700);
+					auto stRightOnly = CaptureState();
+					t.Check(stRightOnly.rightForm == kFlamesSpell,
+						"dual-same-2H -> R-only Flames: right hand should hold Flames");
+					t.Check(stRightOnly.leftForm == kIronGreatsword,
+						"dual-same-2H -> R-only Flames: left hand should preserve Iron Greatsword");
+					t.Check(stRightOnly.rightEntryForm == 0 && stRightOnly.leftEntryForm == kIronGreatsword,
+						"dual-same-2H -> R-only Flames: middleHigh rightHand must be null and leftHand must be Iron Greatsword");
+					t.Check(stRightOnly.bones3P.weaponHand == 0 && stRightOnly.bones1P.weaponHand == 0 &&
+					        stRightOnly.bones3P.shield > 0 && stRightOnly.bones1P.shield > 0,
+						"dual-same-2H -> R-only Flames: right hand weapon detached and left Greatsword visible");
+					t.Check(stRightOnly.modState.tracked == 0 && stRightOnly.modState.leftTracked == kIronGreatsword,
+						"dual-same-2H -> R-only Flames: tracked=0 and leftTracked=IronGreatsword");
+					t.Check(stRightOnly.graph3P.rt == 9 && stRightOnly.graph3P.lt == 1,
+						"dual-same-2H -> R-only Flames: 3P types should be 9/1");
+					t.CheckRenderedModels(stRightOnly, "dual-same-2H -> R-only Flames");
+
+					// 4. Left-only Flames: right stays Iron Greatsword in 1H grip, left holds Flames
+					setupDualGS();
+					EquipSpell(kFlamesSpell, kLeftHandSlot);
+					SleepMs(600);
+					auto stLeftOnly = CaptureState();
+					t.Check(stLeftOnly.rightForm == kIronGreatsword,
+						"dual-same-2H -> L-only Flames: right hand should stay Iron Greatsword");
+					t.Check(stLeftOnly.leftForm == kFlamesSpell,
+						"dual-same-2H -> L-only Flames: left hand should hold Flames");
+					t.Check(stLeftOnly.rightEntryForm == kIronGreatsword && stLeftOnly.leftEntryForm == 0,
+						"dual-same-2H -> L-only Flames: middleHigh rightHand must be Iron Greatsword and leftHand null");
+					t.Check(stLeftOnly.modState.tracked == kIronGreatsword && stLeftOnly.modState.leftTracked == 0,
+						"dual-same-2H -> L-only Flames: tracked=IronGreatsword and leftTracked=0");
+					t.Check(stLeftOnly.graph3P.rt == 1 && stLeftOnly.graph3P.lt == 9 && stLeftOnly.graph3P.mode == 1,
+						"dual-same-2H -> L-only Flames: 3P types should be 1/9 mode=1");
+					t.CheckRenderedModels(stLeftOnly, "dual-same-2H -> L-only Flames");
+
+					// 5. 1H right weapon (Iron Dagger) replace: right holds Dagger, left preserves Iron Greatsword
+					setupDualGS();
+					EquipItem(kIronDagger, kRightHandSlot);
+					SleepMs(600);
+					auto stDagger = CaptureState();
+					t.Check(stDagger.rightForm == kIronDagger && stDagger.leftForm == kIronGreatsword,
+						"dual-same-2H -> R Iron Dagger: right=Dagger left=Iron Greatsword");
+					t.Check(stDagger.rightEntryForm == kIronDagger && stDagger.leftEntryForm == kIronGreatsword,
+						"dual-same-2H -> R Iron Dagger: middleHigh entries must match Dagger/Greatsword");
+					t.Check(stDagger.modState.tracked == 0 && stDagger.modState.leftTracked == kIronGreatsword,
+						"dual-same-2H -> R Iron Dagger: tracked=0 leftTracked=IronGreatsword");
+					t.CheckRenderedModels(stDagger, "dual-same-2H -> R Iron Dagger");
+
+					// 6. Bow replace: cleanly clears both hands and entries
+					setupDualGS();
+					EquipItem(kHuntingBow, kBothHandsSlot);
+					SleepMs(600);
+					auto stBow = CaptureState();
+					t.Check(stBow.rightForm == kHuntingBow && stBow.rightEntryForm == kHuntingBow,
+						"dual-same-2H -> Hunting Bow: right hand should hold Bow");
+					t.Check(stBow.modState.tracked == 0 && stBow.modState.leftTracked == 0,
+						"dual-same-2H -> Hunting Bow: tracked=0 leftTracked=0");
+
+					// 7. Bow replace while running (direct and via paused InventoryMenu), from dual same-form 2H,
+					// 2H-in-1H + left Iron Sword and plain 2H: no 2H melee locomotion may remain (vanilla 3P bow
+					// running reuses 1HM_RunForward, so 1H clips are expected there), 1P must run the bow locomotion.
+					for (const char* src : { "dual-same-2H", "2H(1H)+L Iron Sword", "plain 2H" }) {
+						for (bool viaMenu : { false, true }) {
+							const std::string bpfx = std::string(src) + " -> Hunting Bow running" + (viaMenu ? " (menu)" : "");
+							if (src[0] == 'd') {
+								setupDualGS();
+							} else {
+								ResetPlayerClean();
+								SetSettings(false, true, false, true);
+								EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+								DrawAndWait(true);
+								if (src[0] == '2') {
+									EquipItem(kIronSword, kLeftHandSlot);
+									SleepMs(500);
+								}
+							}
+							SetMoveVec(0.0f, 1.0f, true);
+							SleepMs(700);
+							if (viaMenu) {
+								setInvMenu(true);
+								EquipItem(kHuntingBow, kBothHandsSlot);
+								SleepMs(120);
+								setInvMenu(false);
+								SetMoveVec(0.0f, 1.0f, true);
+							} else {
+								EquipItem(kHuntingBow, kBothHandsSlot);
+							}
+							for (int w = 0; w < 50; ++w) {
+								SleepMs(60);
+								auto stPoll = CaptureState();
+								if (stPoll.weaponState == 3 && !ClipsContainAny(stPoll.graph3P.clips, { "equip" })) {
+									break;
+								}
+							}
+							SleepMs(700);
+							auto stBowRun = CaptureState();
+							SetMoveVec(0.0f, 0.0f, true);
+							t.Check(stBowRun.speed > 40.0f,
+								bpfx + ": expected running Speed>40, got " + std::to_string(stBowRun.speed));
+							t.Check(stBowRun.rightForm == kHuntingBow && stBowRun.graph3P.rt == 7 && stBowRun.graph3P.mode == 0,
+								bpfx + ": expected Bow with rt=7 mode=0, got rt=" + std::to_string(stBowRun.graph3P.rt) +
+								" mode=" + std::to_string(stBowRun.graph3P.mode));
+							t.Check(stBowRun.modState.tracked == 0 && stBowRun.modState.leftTracked == 0,
+								bpfx + ": tracked=0 leftTracked=0");
+							t.Check(!ClipsContainAny(stBowRun.graph3P.clips, { "2hm_", "2hw_", "2hc_" }),
+								bpfx + ": 2H locomotion clip still active while running with Bow (3P)");
+							t.Check(!ClipsContainAny(stBowRun.graph1P.clips, { "2hm_", "2hw_", "2hc_" }) &&
+							            ClipsContainAny(stBowRun.graph1P.clips, { "bow_1stp_run", "bow_1stp_walk" }),
+								bpfx + ": 1P must run bow locomotion without 2H clips");
+							t.CheckNoH2H(stBowRun, bpfx);
+							t.CheckRenderedModels(stBowRun, bpfx);
 						}
 					}
 				}
@@ -4282,6 +4612,10 @@ namespace GripSwitchTests
 				g_firstPersonMode.store(tc.firstPerson, std::memory_order_release);
 				SKSE::log::info("[TEST START] {}", tc.name);
 				ResetPlayerClean();
+				{
+					std::scoped_lock lk(g_extraInvMutex);
+					g_extraInvError.clear();
+				}
 				TestContext ctx;
 				ctx.result.name = tc.name;
 				const auto t0 = NowMs();
@@ -4289,6 +4623,16 @@ namespace GripSwitchTests
 					tc.fn(ctx);
 				} catch (const std::exception& e) {
 					ctx.Check(false, std::string("exception: ") + e.what());
+				}
+				{
+					std::string invErr;
+					{
+						std::scoped_lock lk(g_extraInvMutex);
+						invErr = g_extraInvError;
+					}
+					if (!invErr.empty()) {
+						ctx.Check(false, "ExtraDataList invariant violated: " + invErr);
+					}
 				}
 				ctx.result.durationMs = NowMs() - t0;
 				SKSE::log::info("[TEST {}] {} ({} ms)", ctx.result.passed ? "PASS" : "FAIL", tc.name, ctx.result.durationMs);
