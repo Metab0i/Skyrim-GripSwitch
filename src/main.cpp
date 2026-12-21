@@ -140,9 +140,6 @@ namespace GripSwitch
 		std::atomic<std::uint64_t> g_deferredAutoGripSeq{ 0 };
 		std::vector<RE::FormID> g_shiftedForms;
 		std::unordered_set<RE::FormID> g_remembered1H;
-		RE::FormID              g_pendingLeftObj{ 0 };
-		RE::FormID              g_pendingLeftSpell{ 0 };
-		std::uint64_t           g_pendingLeftExpireMs{ 0 };
 		std::atomic<std::uint64_t> g_rememberSeq{ 0 };
 		std::atomic<bool>       g_capturing{ false };
 		std::atomic<std::uint64_t> g_captureIgnoreUntilMs{ 0 };
@@ -2127,21 +2124,6 @@ namespace GripSwitch
 				g_armed = a_weapId;
 				EnterOneHandedGrip(player, true, true);
 				Diag::Trace("applied remembered 1H grip for {:08X} '{}' ({})", a_weapId, weap->GetName(), a_source);
-			}
-			if (::GetTickCount64() <= g_pendingLeftExpireMs) {
-				const auto leftSpellId = std::exchange(g_pendingLeftSpell, 0u);
-				const auto leftObjId = std::exchange(g_pendingLeftObj, 0u);
-				g_pendingLeftExpireMs = 0;
-				if (leftSpellId) {
-					if (auto* sp = RE::TESForm::LookupByID<RE::SpellItem>(leftSpellId)) {
-						RE::ActorEquipManager::GetSingleton()->EquipSpell(player, sp, g_slots.left);
-					}
-				} else if (leftObjId) {
-					if (auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(leftObjId)) {
-						RE::ActorEquipManager::GetSingleton()->EquipObject(
-							player, obj, nullptr, 1, g_slots.left, false, false, false, false);
-					}
-				}
 			}
 		}
 
