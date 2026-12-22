@@ -1586,22 +1586,25 @@ namespace GripSwitchTests
 				int drawStarts = 0;
 				int weaponDraws = 0;
 				std::int32_t drawRt = -1;
+				bool allSameDrawRt = true;
 				for (std::size_t i = markDraw; i < evs.size(); ++i) {
 					if (evs[i].tag == "BeginWeaponDraw") {
 						if (drawStarts == 0) {
 							drawRt = evs[i].rt;
+						} else if (evs[i].rt != drawRt) {
+							allSameDrawRt = false;
 						}
 						++drawStarts;
 					} else if (evs[i].tag == "weaponDraw") {
 						++weaponDraws;
 					}
 				}
-				// In 1st person with a 1H draw + shield (lt=10), vanilla 1P emits BeginWeaponDraw for both
-				// the right-hand weapon clip and the left-hand shield clip while weaponDraw fires once.
-				const bool allowed1PShieldDualStart =
-					stDrawn.isFirstPerson && stDrawn.graph1P.lt == 10 &&
-					drawRt >= 1 && drawRt <= 4 && drawStarts == 2 && weaponDraws == 1;
-				Check(drawStarts == 1 || allowed1PShieldDualStart,
+				// Weapon Styles' mac_equip/mac_mac_equip clips emit a second BeginWeaponDraw (+0.20s) with the
+				// same 1H rt and a single weaponDraw; vanilla 1P 1H+shield also emits one per hand.
+				const bool allowedDualStart =
+					drawStarts == 2 && weaponDraws == 1 && allSameDrawRt && drawRt >= 1 && drawRt <= 4 &&
+					(stDrawn.modState.iedDrawAnimActive || (stDrawn.isFirstPerson && stDrawn.graph1P.lt == 10));
+				Check(drawStarts == 1 || allowedDualStart,
 					a_when + ": expected 1 BeginWeaponDraw, got " + std::to_string(drawStarts));
 				auto joinClips = [](const std::vector<std::string>& v) {
 					std::string out;
@@ -4574,6 +4577,7 @@ namespace GripSwitchTests
 					SettleMs(300);
 					SetMoveVec(0.0f, 1.0f, true);
 					SleepMs(250);
+					const bool iedActive = CaptureState().modState.iedDrawAnimActive;
 					const auto t0 = NowMs();
 					DrawWeapon(true);
 					int tposeFrames = 0;
@@ -4590,7 +4594,7 @@ namespace GripSwitchTests
 						const bool isTPose = pf.handDist > 90.0f && pf.lStraight > 0.85f && pf.rStraight > 0.85f &&
 						                     std::fabs(pf.lDz) < 25.0f && std::fabs(pf.rDz) < 25.0f;
 						const auto lowerClips = ToLower(pf.clipsDetail);
-						const bool hipEquipCutIn = a_expectBackDraw &&
+						const bool hipEquipCutIn = a_expectBackDraw && !iedActive &&
 							(lowerClips.find("1hm_equip") != std::string::npos ||
 							 lowerClips.find("mac_equip") != std::string::npos ||
 							 lowerClips.find("axe_equip") != std::string::npos ||
@@ -4825,6 +4829,21 @@ namespace GripSwitchTests
 					t.Check(c.hipRight <= 1,  std::string(phase) + ": right hip has >1 weapon (" + std::to_string(c.hipRight) + ")");
 				};
 
+				// Ensure isolated 1x inventory count (tests 39/40 add a second copy for dual-wielding same FormID)
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					if (!player) return;
+					for (RE::FormID id : { kIronGreatsword, kIronWarhammer }) {
+						if (auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(id)) {
+							auto counts = player->GetInventoryCounts([obj](RE::TESBoundObject& it) { return &it == obj; });
+							const int have = counts.contains(obj) ? counts[obj] : 0;
+							if (have > 1) {
+								player->RemoveItem(obj, have - 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+							}
+						}
+					}
+				});
+				SleepMs(150);
 				SetSettings(true, true, false, true, true);
 				SetItemFavorite(kIronGreatsword, true);
 				SetItemFavorite(kIronWarhammer, true);
