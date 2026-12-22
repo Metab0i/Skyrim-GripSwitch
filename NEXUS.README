@@ -22,7 +22,7 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [*]Optional soft integration with [b]Simple Dual Sheath[/b], [b]Immersive Equipment Displays (IED)[/b], [b]Weapon Styles[/b], and [b]OAR - IED Conditions[/b] (no hard dependency; auto-activates when detected).
 [*]Displays equipped and favorited right-hand and left-hand 2H weapons on opposite sides of the back or hip without overlapping, including dual-wielded 2H loadouts.
 [*]Hooks OAR - IED Conditions so gripped right-hand and left-hand 2H weapons play matching Weapon Styles draw and sheathe animations cleanly.
-[*]Ships two ready-to-merge IED Slot presets ([b]GripSwitch - 2H Left Back[/b] and [b]GripSwitch - 2H Hip[/b]) installed automatically into [font=Courier New]Data/SKSE/Plugins/IED/Profiles/Slot/[/font].
+[*]Ships matching ready-to-merge IED presets ([b]GripSwitch - 2hw Back[/b] and [b]GripSwitch - 2hw Hips[/b]) for both [font=Courier New]Profiles/Slot/[/font] and [font=Courier New]Profiles/NodeOverrides/[/font], installed automatically into [font=Courier New]Data/SKSE/Plugins/IED/Profiles/[/font].
 [/list]
 
 [b]Other Features[/b]
@@ -57,7 +57,7 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 
 [size=4][b]Installation[/b][/size]
 [list=1]
-[*]Install with Vortex or Mod Organizer 2 (or extract into [font=Courier New]Data/[/font]). This installs the SKSE plugin, the Nemesis behavior patch, and the IED Slot presets under [font=Courier New]Data/SKSE/Plugins/IED/Profiles/Slot/[/font] (harmless if IED is not installed).
+[*]Install with Vortex or Mod Organizer 2 (or extract into [font=Courier New]Data/[/font]). This installs the SKSE plugin, the Nemesis behavior patch, and the IED presets under [font=Courier New]Data/SKSE/Plugins/IED/Profiles/[/font] (harmless if IED is not installed).
 [*]Run [b]Nemesis[/b] (or Pandora), check [b]GripSwitch[/b], update engine, and launch behavior engine.
 [*]Launch Skyrim through SKSE.
 [/list]
@@ -68,10 +68,11 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [*]In [font=Courier New]Data/SKSE/Plugins/SimpleDualSheath.ini[/font], enable left-hand 2H back sheathing by setting [font=Courier New]Flags=Player[/font] and [font=Courier New]SheathNode=WeaponBackLeft[/font] under [font=Courier New][2HSword][/font], and [font=Courier New]Flags=Player[/font] and [font=Courier New]SheathNode=WeaponBackAxeMaceLeft[/font] under [font=Courier New][2HAxe][/font].
 [*]Launch Skyrim, press [b]Backspace[/b] to open IED, and make sure [b]View -> Display manager[/b] is checked:
 [img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.0/media/ied_step1_display_manager.jpg[/img]
-[*]In [b]Display manager - Equipment[/b], select [b]Global -> Player[/b], open the [b]Preset[/b] dropdown, and pick [b]GripSwitch - 2H Left Back[/b] (back) or [b]GripSwitch - 2H Hip[/b] (hip):
+[*]In [b]Display manager - Equipment[/b], select [b]Global -> Player[/b], open the [b]Preset[/b] dropdown, and pick [b]GripSwitch - 2hw Back[/b] (back) or [b]GripSwitch - 2hw Hips[/b] (hip):
 [img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.0/media/ied_step2_select_preset.jpg[/img]
 [*]Click [b]Merge[/b] to apply the preset:
 [img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.0/media/ied_step3_merge_preset.jpg[/img]
+[*]In the IED top bar, enable [b]View -> Gear positioning[/b], select [b]Global -> Player[/b], pick the matching preset ([b]GripSwitch - 2hw Hips[/b] for hip or [b]GripSwitch - 2hw Back[/b] to revert to back) from the [b]Preset[/b] dropdown, and click [b]Merge[/b]. Display manager controls unequipped/favorited displays; Gear positioning moves equipped 2H weapons so Weapon Styles and GripSwitch draw and sheathe them from the matching position.
 [*]Optional: to revert to GripSwitch's built-in hip toggle instead of IED, uncheck [b]IED / Weapon Styles integration[/b] ([font=Courier New]bIedIntegration = false[/font]) in SKSE Menu Framework or [font=Courier New]GripSwitch.ini[/font].
 [/list]
 

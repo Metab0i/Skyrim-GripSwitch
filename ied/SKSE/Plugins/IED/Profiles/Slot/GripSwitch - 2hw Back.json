@@ -1,0 +1,1886 @@
+{
+	"id": 0,
+	"version": 2,
+	"data": {
+		"2h_sword": {
+			"f": {
+				"ao": {
+					"data": [
+						{
+							"config": {
+								"flags": 4560,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackLeft"
+								}
+							},
+							"desc": "Move to left back when 2H axe/hammer is equipped in right hand (and left back is free)",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 161,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 6,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 5,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 7,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									}
+								],
+								"version": 2
+							},
+							"conds": [
+								{
+									"bslot": -1,
+									"flags": 129,
+									"i32a": 0,
+									"type": 6
+								},
+								{
+									"bslot": -1,
+									"flags": 225,
+									"i32a": 0,
+									"type": 5
+								},
+								{
+									"bslot": -1,
+									"flags": 225,
+									"i32a": 0,
+									"type": 7
+								}
+							]
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 49,
+									"name": "WeaponBack"
+								}
+							},
+							"desc": "Disable no armor",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441299,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441298,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 442604,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441320,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 49,
+									"name": "WeaponBack"
+								}
+							},
+							"desc": "Disable /w cuffs",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1063233,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1105977,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1106648,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						}
+					],
+					"version": 1
+				},
+				"flags": 4560,
+				"iflt": {
+					"data": {
+						"data": {
+							"data": {
+								"flags": 0
+							},
+							"version": 1
+						},
+						"ff_flags": 0
+					},
+					"version": 1
+				},
+				"node": {
+					"flags": 49,
+					"name": "WeaponBack"
+				},
+				"sflags": 0
+			},
+			"m": {
+				"ao": {
+					"data": [
+						{
+							"config": {
+								"flags": 4560,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackLeft"
+								}
+							},
+							"desc": "Move to left back when 2H axe/hammer is equipped in right hand (and left back is free)",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 161,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 6,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 5,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 7,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									}
+								],
+								"version": 2
+							},
+							"conds": [
+								{
+									"bslot": -1,
+									"flags": 129,
+									"i32a": 0,
+									"type": 6
+								},
+								{
+									"bslot": -1,
+									"flags": 225,
+									"i32a": 0,
+									"type": 5
+								},
+								{
+									"bslot": -1,
+									"flags": 225,
+									"i32a": 0,
+									"type": 7
+								}
+							]
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 49,
+									"name": "WeaponBack"
+								}
+							},
+							"desc": "Disable no armor",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441299,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441298,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 442604,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441320,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 49,
+									"name": "WeaponBack"
+								}
+							},
+							"desc": "Disable /w cuffs",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1063233,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1105977,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1106648,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						}
+					],
+					"version": 1
+				},
+				"flags": 4560,
+				"iflt": {
+					"data": {
+						"data": {
+							"data": {
+								"flags": 0
+							},
+							"version": 1
+						},
+						"ff_flags": 0
+					},
+					"version": 1
+				},
+				"node": {
+					"flags": 49,
+					"name": "WeaponBack"
+				},
+				"sflags": 0
+			}
+		},
+		"2h_axe": {
+			"f": {
+				"ao": {
+					"data": [
+						{
+							"config": {
+								"flags": 4560,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackAxeMaceLeft"
+								}
+							},
+							"desc": "Move to left back when carrying a 2H sword (and left back is free)",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 33,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 4,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 5,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 7,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									}
+								],
+								"version": 2
+							},
+							"conds": [
+								{
+									"bslot": -1,
+									"flags": 1,
+									"i32a": 0,
+									"type": 4
+								},
+								{
+									"bslot": -1,
+									"flags": 225,
+									"i32a": 0,
+									"type": 5
+								},
+								{
+									"bslot": -1,
+									"flags": 225,
+									"i32a": 0,
+									"type": 7
+								}
+							]
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 49,
+									"name": "WeaponBack"
+								}
+							},
+							"desc": "Enable with armor",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441299,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441298,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 442604,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441320,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 49,
+									"name": "WeaponBack"
+								}
+							},
+							"desc": "Disable /w cuffs",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1063233,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1105977,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1106648,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						}
+					],
+					"version": 1
+				},
+				"flags": 4560,
+				"iflt": {
+					"data": {
+						"data": {
+							"data": {
+								"flags": 0
+							},
+							"version": 1
+						},
+						"ff_flags": 0
+					},
+					"version": 1
+				},
+				"node": {
+					"flags": 49,
+					"name": "WeaponBack"
+				},
+				"sflags": 0
+			},
+			"m": {
+				"ao": {
+					"data": [
+						{
+							"config": {
+								"flags": 4560,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackAxeMaceLeft"
+								}
+							},
+							"desc": "Move to left back when carrying a 2H sword (and left back is free)",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 33,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 4,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 5,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 7,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									}
+								],
+								"version": 2
+							},
+							"conds": [
+								{
+									"bslot": -1,
+									"flags": 1,
+									"i32a": 0,
+									"type": 4
+								},
+								{
+									"bslot": -1,
+									"flags": 225,
+									"i32a": 0,
+									"type": 5
+								},
+								{
+									"bslot": -1,
+									"flags": 225,
+									"i32a": 0,
+									"type": 7
+								}
+							]
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 49,
+									"name": "WeaponBack"
+								}
+							},
+							"desc": "Enable with armor",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441299,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441298,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 442604,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441320,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 49,
+									"name": "WeaponBack"
+								}
+							},
+							"desc": "Disable /w cuffs",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1063233,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1105977,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1106648,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						}
+					],
+					"version": 1
+				},
+				"flags": 4560,
+				"iflt": {
+					"data": {
+						"data": {
+							"data": {
+								"flags": 0
+							},
+							"version": 1
+						},
+						"ff_flags": 0
+					},
+					"version": 1
+				},
+				"node": {
+					"flags": 49,
+					"name": "WeaponBack"
+				},
+				"sflags": 0
+			}
+		},
+		"2h_sword_l": {
+			"f": {
+				"ao": {
+					"data": [
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackLeft"
+								}
+							},
+							"desc": "Hide when left back is occupied by 2H axe/hammer",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 1,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 6,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									}
+								],
+								"version": 1
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackLeft"
+								}
+							},
+							"desc": "Disable no armor",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441299,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441298,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 442604,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441320,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackLeft"
+								}
+							},
+							"desc": "Disable /w cuffs",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1063233,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1105977,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1106648,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						}
+					],
+					"version": 1
+				},
+				"flags": 4560,
+				"iflt": {
+					"data": {
+						"data": {
+							"data": {
+								"flags": 0
+							},
+							"version": 1
+						},
+						"ff_flags": 0
+					},
+					"version": 1
+				},
+				"node": {
+					"flags": 33,
+					"name": "WeaponBackLeft"
+				},
+				"sflags": 0
+			},
+			"m": {
+				"ao": {
+					"data": [
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackLeft"
+								}
+							},
+							"desc": "Hide when left back is occupied by 2H axe/hammer",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 1,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 6,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									}
+								],
+								"version": 1
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackLeft"
+								}
+							},
+							"desc": "Disable no armor",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441299,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441298,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 442604,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441320,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackLeft"
+								}
+							},
+							"desc": "Disable /w cuffs",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1063233,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1105977,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1106648,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						}
+					],
+					"version": 1
+				},
+				"flags": 4560,
+				"iflt": {
+					"data": {
+						"data": {
+							"data": {
+								"flags": 0
+							},
+							"version": 1
+						},
+						"ff_flags": 0
+					},
+					"version": 1
+				},
+				"node": {
+					"flags": 33,
+					"name": "WeaponBackLeft"
+				},
+				"sflags": 0
+			}
+		},
+		"2h_axe_l": {
+			"f": {
+				"ao": {
+					"data": [
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackAxeMaceLeft"
+								}
+							},
+							"desc": "Hide when left back is occupied by 2H sword or shifted 2H axe",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 1,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 4,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									}
+								],
+								"version": 1
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackAxeMaceLeft"
+								}
+							},
+							"desc": "Enable with armor",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441299,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441298,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 442604,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441320,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackAxeMaceLeft"
+								}
+							},
+							"desc": "Disable /w cuffs",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1063233,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1105977,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1106648,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						}
+					],
+					"version": 1
+				},
+				"flags": 4560,
+				"iflt": {
+					"data": {
+						"data": {
+							"data": {
+								"flags": 0
+							},
+							"version": 1
+						},
+						"ff_flags": 0
+					},
+					"version": 1
+				},
+				"node": {
+					"flags": 33,
+					"name": "WeaponBackAxeMaceLeft"
+				},
+				"sflags": 0
+			},
+			"m": {
+				"ao": {
+					"data": [
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackAxeMaceLeft"
+								}
+							},
+							"desc": "Hide when left back is occupied by 2H sword or shifted 2H axe",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 1,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"i32a": 0,
+										"type": 4,
+										"ui32b": 0,
+										"ui32c": 0,
+										"ui64a": 0
+									}
+								],
+								"version": 1
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackAxeMaceLeft"
+								}
+							},
+							"desc": "Enable with armor",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441299,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441298,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 225,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 442604,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 193,
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"keyword": {
+											"id": 441320,
+											"plugin": "Skyrim.esm"
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						},
+						{
+							"config": {
+								"flags": 4592,
+								"node": {
+									"flags": 33,
+									"name": "WeaponBackAxeMaceLeft"
+								}
+							},
+							"desc": "Disable /w cuffs",
+							"flags": 0,
+							"matches": {
+								"data": [
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1063233,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1105977,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									},
+									{
+										"bslot": 4294967295,
+										"f32a": 0,
+										"flags": 129,
+										"form": {
+											"id": 1106648,
+											"plugin": "Skyrim.esm"
+										},
+										"group": {
+											"data": {
+												"flags": 0
+											},
+											"version": 1
+										},
+										"type": 18,
+										"ui32b": 0
+									}
+								],
+								"version": 2
+							}
+						}
+					],
+					"version": 1
+				},
+				"flags": 4560,
+				"iflt": {
+					"data": {
+						"data": {
+							"data": {
+								"flags": 0
+							},
+							"version": 1
+						},
+						"ff_flags": 0
+					},
+					"version": 1
+				},
+				"node": {
+					"flags": 33,
+					"name": "WeaponBackAxeMaceLeft"
+				},
+				"sflags": 0
+			}
+		}
+	}
+}

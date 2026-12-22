@@ -24,7 +24,7 @@ Optional soft integration with **Simple Dual Sheath**, **Immersive Equipment Dis
 
 - **Equipped & favorited 2H display on back or hip**: displays right-hand and left-hand 2H weapons (equipped and favorited) on opposite sides of the back or hip without overlapping, including dual-wielded 2H loadouts.
 - **Weapon Styles draw/sheathe animations**: hooks OAR - IED Conditions (`IED_HasEquipmentSlot` and `IED_NodeEquippedPlacement`) so gripped right-hand and left-hand 2H weapons trigger the matching Weapon Styles draw and sheathe animations cleanly on both initial and subsequent draws.
-- **Bundled IED Slot presets**: ships two ready-to-merge IED Slot profiles (`GripSwitch - 2H Left Back` and `GripSwitch - 2H Hip`) packaged directly into `Data/SKSE/Plugins/IED/Profiles/Slot/`.
+- **Bundled IED presets**: ships matching ready-to-merge profiles (`GripSwitch - 2hw Back` and `GripSwitch - 2hw Hips`) for both `Profiles/Slot/` and `Profiles/NodeOverrides/` packaged directly into `Data/SKSE/Plugins/IED/Profiles/`.
 - **Conflict-free control**: automatically disables GripSwitch's built-in hip-sheathe toggle while IED integration is active and guides you to switch placement in IED (uncheck **IED / Weapon Styles integration** to fall back to standalone mode).
 
 ### Other Features
@@ -90,7 +90,7 @@ SheathNode=WeaponBackAxeMaceLeft
 
 ![Step 1: Open Display manager in IED](media/ied_step1_display_manager.jpg)
 
-4. In **Display manager - Equipment**, select **Global -> Player**, open the **Preset** dropdown, and choose **GripSwitch - 2H Left Back** (back sheathing) or **GripSwitch - 2H Hip** (hip sheathing):
+4. In **Display manager - Equipment**, select **Global -> Player**, open the **Preset** dropdown, and choose **GripSwitch - 2hw Back** (back sheathing) or **GripSwitch - 2hw Hips** (hip sheathing):
 
 ![Step 2: Select GripSwitch IED preset](media/ied_step2_select_preset.jpg)
 
@@ -98,7 +98,8 @@ SheathNode=WeaponBackAxeMaceLeft
 
 ![Step 3: Click Merge to apply preset](media/ied_step3_merge_preset.jpg)
 
-6. *(Optional)* To switch back to GripSwitch's built-in hip toggle instead of IED, uncheck **IED / Weapon Styles integration** (`bIedIntegration = false`) in SKSE Menu Framework or `GripSwitch.ini`.
+6. In the IED top bar, enable **View -> Gear positioning**, select **Global -> Player**, choose the matching preset (**GripSwitch - 2hw Hips** for hip, or **GripSwitch - 2hw Back** to revert to back) from the **Preset** dropdown, and click **Merge**. Display manager controls unequipped/favorited displays; Gear positioning moves equipped 2H weapons so Weapon Styles and GripSwitch draw and sheathe them from the matching position.
+7. *(Optional)* To switch back to GripSwitch's built-in hip toggle instead of IED, uncheck **IED / Weapon Styles integration** (`bIedIntegration = false`) in SKSE Menu Framework or `GripSwitch.ini`.
 
 ## How It Works
 

@@ -1,0 +1,34 @@
+{
+	"data": {
+		"flags": 0,
+		"pdata": {
+			"WeaponBack": {
+				"f": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackDefault"
+				},
+				"m": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackDefault"
+				}
+			},
+			"WeaponBackAxeMace": {
+				"f": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackAxeMaceDefault"
+				},
+				"m": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackAxeMaceDefault"
+				}
+			}
+		}
+	},
+	"desc": "Restores equipped two-handed swords, battleaxes, and warhammers to default back placement (WeaponBackDefault / WeaponBackAxeMaceDefault).",
+	"flags": 0,
+	"version": 2
+}

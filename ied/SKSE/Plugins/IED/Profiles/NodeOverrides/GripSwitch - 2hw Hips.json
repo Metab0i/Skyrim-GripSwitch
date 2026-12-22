@@ -1,0 +1,80 @@
+{
+	"data": {
+		"data": {
+			"CME WeaponBackFSM": {
+				"f": {
+					"flags": 0,
+					"override_flags": 0,
+					"pos": [
+						7,
+						2,
+						-2
+					],
+					"xfrmflags": 0
+				},
+				"m": {
+					"flags": 0,
+					"override_flags": 0,
+					"pos": [
+						7,
+						2,
+						-2
+					],
+					"xfrmflags": 0
+				}
+			},
+			"CME WeaponBackAxeMaceFSM": {
+				"f": {
+					"flags": 0,
+					"override_flags": 0,
+					"pos": [
+						7,
+						2,
+						-2
+					],
+					"xfrmflags": 0
+				},
+				"m": {
+					"flags": 0,
+					"override_flags": 0,
+					"pos": [
+						7,
+						2,
+						-2
+					],
+					"xfrmflags": 0
+				}
+			}
+		},
+		"flags": 0,
+		"pdata": {
+			"WeaponBack": {
+				"f": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackFSM"
+				},
+				"m": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackFSM"
+				}
+			},
+			"WeaponBackAxeMace": {
+				"f": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackAxeMaceFSM"
+				},
+				"m": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackAxeMaceFSM"
+				}
+			}
+		}
+	},
+	"desc": "Moves equipped two-handed swords, battleaxes, and warhammers to the hip (WeaponBackFSM / WeaponBackAxeMaceFSM) and tucks them closer to the hip to avoid arm clipping.",
+	"flags": 0,
+	"version": 2
+}

@@ -3645,8 +3645,8 @@ namespace GripSwitch
 				ImGuiMCP::TextDisabled("  Disabled while IED + Weapon Styles integration is active to avoid conflicts.");
 				ImGuiMCP::TextWrapped(
 					"  To switch 2H sheath placement (back vs hip):\n"
-					"  1. Press Backspace (IED) -> View -> Display manager.\n"
-					"  2. Select Global -> Player, open Preset, pick 'GripSwitch - 2H Left Back' or 'GripSwitch - 2H Hip', then click Merge.\n"
+					"  1. Press Backspace (IED) -> View -> Display manager -> Global -> Player -> Preset -> 'GripSwitch - 2hw Back' or 'GripSwitch - 2hw Hips' -> Merge.\n"
+					"  2. In IED -> View -> Gear positioning -> Global -> Player -> Preset -> merge the matching 'GripSwitch - 2hw Back' or 'GripSwitch - 2hw Hips' preset.\n"
 					"  3. For equipped left-hand 2H back placement, set Flags=Player under [2HSword]/[2HAxe] in SimpleDualSheath.ini.\n"
 					"  Uncheck 'IED / Weapon Styles integration' below to use GripSwitch's built-in hip toggle.");
 			} else if (ImGuiMCP::Checkbox("Sheathe 1H grip on hip", &settings.sheathOnHip)) {
