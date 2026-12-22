@@ -14,6 +14,7 @@ namespace GripSwitchIPC
 		kQueryState = 3,
 		kClearRemembered = 4,
 		kSimMenuClick = 5,
+		kToggleSheathOnHip = 6,
 	};
 
 	struct TestSettings
@@ -22,6 +23,7 @@ namespace GripSwitchIPC
 		bool autoGripSwitch;
 		bool sheathOnHip;
 		bool allowLeftHand2H{ true };
+		bool iedIntegration{ true };
 	};
 
 	struct TestState
@@ -37,5 +39,10 @@ namespace GripSwitchIPC
 		float         leftSwingSpeedScale;
 		std::uint32_t pendingTasks;      // delayed tasks scheduled but not yet run
 		bool          timingWindowOpen;  // a draw/sheathe/locomotion timing window is still open
+		bool          iedDetected{ false };
+		bool          sdsDetected{ false };
+		bool          sds2HLeftEnabled{ false };
+		bool          oarIedceHooked{ false };
+		bool          iedDrawAnimActive{ false };
 	};
 }

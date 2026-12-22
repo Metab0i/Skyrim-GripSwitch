@@ -326,6 +326,11 @@ namespace GripSwitchTests
 			int weaponSword{ 0 };
 			int shield{ 0 };
 			int torch{ 0 };
+			int weaponBackLeft{ 0 };
+			int weaponBackAxeMaceLeft{ 0 };
+			int weaponSwordLeft{ 0 };
+			int weaponAxeLeft{ 0 };
+			int weaponMaceLeft{ 0 };
 		};
 
 		struct StateSnapshot
@@ -418,6 +423,11 @@ namespace GripSwitchTests
 			b.weaponSword = CountNodeChildren(a_root, "WeaponSword");
 			b.shield = CountNodeChildren(a_root, "SHIELD");
 			b.torch = CountNodeChildren(a_root, "Torch");
+			b.weaponBackLeft = CountNodeChildren(a_root, "WeaponBackLeft");
+			b.weaponBackAxeMaceLeft = CountNodeChildren(a_root, "WeaponBackAxeMaceLeft");
+			b.weaponSwordLeft = CountNodeChildren(a_root, "WeaponSwordLeft");
+			b.weaponAxeLeft = CountNodeChildren(a_root, "WeaponAxeLeft");
+			b.weaponMaceLeft = CountNodeChildren(a_root, "WeaponMaceLeft");
 			return b;
 		}
 
@@ -633,12 +643,48 @@ namespace GripSwitchTests
 
 		// --- Engine action drivers ---
 
-		void SetSettings(bool a_remember, bool a_autoGrip, bool a_sheathOnHip, bool a_allowLeftHand2H = true)
+		void SetSettings(bool a_remember, bool a_autoGrip, bool a_sheathOnHip, bool a_allowLeftHand2H = true, bool a_iedIntegration = true)
 		{
 			RunOnGameThread([=] {
-				GripSwitchIPC::TestSettings s{ a_remember, a_autoGrip, a_sheathOnHip, a_allowLeftHand2H };
+				GripSwitchIPC::TestSettings s{ a_remember, a_autoGrip, a_sheathOnHip, a_allowLeftHand2H, a_iedIntegration };
 				if (auto* msg = SKSE::GetMessagingInterface()) {
 					msg->Dispatch(GripSwitchIPC::kSetSettings, &s, sizeof(s), GripSwitchIPC::kPluginName);
+				}
+			});
+		}
+
+		void ToggleSheathOnHipLive(bool a_toHip)
+		{
+			RunOnGameThread([a_toHip] {
+				bool v = a_toHip;
+				if (auto* msg = SKSE::GetMessagingInterface()) {
+					msg->Dispatch(GripSwitchIPC::kToggleSheathOnHip, &v, sizeof(v), GripSwitchIPC::kPluginName);
+				}
+			});
+		}
+
+		void SetItemFavorite(RE::FormID a_formId, bool a_favorite)
+		{
+			RunOnGameThread([a_formId, a_favorite] {
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				auto* inv = player ? player->GetInventoryChanges() : nullptr;
+				auto* form = RE::TESForm::LookupByID<RE::TESBoundObject>(a_formId);
+				if (!inv || !inv->entryList || !form) return;
+				for (auto* entry : *inv->entryList) {
+					if (!entry || entry->object != form) continue;
+					RE::ExtraDataList* xList = (entry->extraLists && !entry->extraLists->empty())
+						? entry->extraLists->front()
+						: nullptr;
+					if (a_favorite) {
+						if (!xList) {
+							xList = new RE::ExtraDataList();
+							entry->AddExtraList(xList);
+						}
+						inv->SetFavorite(entry, xList);
+					} else if (xList) {
+						inv->RemoveFavorite(entry, xList);
+					}
+					break;
 				}
 			});
 		}
@@ -1480,15 +1526,15 @@ namespace GripSwitchTests
 						break;
 					}
 				}
-				if (a_expect1H && a_sheathOnHip) {
+				auto stSheathed = CaptureState();
+				if (a_expect1H && (a_sheathOnHip || stSheathed.modState.iedDrawAnimActive)) {
 					Check(sheatheRt == 1 || sheatheRt == 2 || sheatheRt == 3 || sheatheRt == 4,
-						a_when + ": expected 1H hip-sheathe animation (rt=1/2/3/4), got rt=" + std::to_string(sheatheRt));
+						a_when + ": expected 1H sheathe animation (rt=1/2/3/4), got rt=" + std::to_string(sheatheRt));
 				} else {
 					Check(sheatheRt == 5 || sheatheRt == 6,
 						a_when + ": expected 2H back-sheathe animation (rt=5/6), got rt=" + std::to_string(sheatheRt));
 				}
 
-				auto stSheathed = CaptureState();
 				if (a_expect1H && a_sheathOnHip) {
 					const bool onHip = (stSheathed.bones3P.weaponMace > 0 ||
 					                    stSheathed.bones3P.weaponAxe > 0 ||
@@ -1556,11 +1602,11 @@ namespace GripSwitchTests
 					}
 					return out;
 				};
-				if (a_expect1H && a_sheathOnHip) {
+				if (a_expect1H && (a_sheathOnHip || stDrawn.modState.iedDrawAnimActive)) {
 					Check(drawRt == 1 || drawRt == 2 || drawRt == 3 || drawRt == 4,
-						a_when + ": expected 1H hip-draw animation (rt=1/2/3/4), got rt=" + std::to_string(drawRt));
+						a_when + ": expected 1H draw animation (rt=1/2/3/4), got rt=" + std::to_string(drawRt));
 					const bool played2HClip = ClipsContainAny(midDrawClips, { "2hm_equip", "2hw_equip", "2hc_equip" });
-					Check(!played2HClip, a_when + ": unexpected 2H equip clip during 1H hip-draw: [" + joinClips(midDrawClips) + "]");
+					Check(!played2HClip, a_when + ": unexpected 2H equip clip during 1H draw: [" + joinClips(midDrawClips) + "]");
 				} else {
 					Check(drawRt == 5 || drawRt == 6,
 						a_when + ": expected 2H back-draw animation (rt=5/6), got rt=" + std::to_string(drawRt));
@@ -4584,6 +4630,185 @@ namespace GripSwitchTests
 				probeRunningUnsheathe("2xWH_cycle1");
 			} });
 
+			// 41. IED/SDS/OAR-IEDCE detection & live integration toggle
+			suite.push_back({ "41_ied_detection_and_toggle", [](TestContext& t) {
+				SetSettings(true, true, false, true, true);
+				auto stOn = CaptureState();
+				t.Check(stOn.modState.iedDetected, "expected IED detected");
+				t.Check(stOn.modState.sdsDetected, "expected SimpleDualSheath detected");
+				t.Check(stOn.modState.sds2HLeftEnabled, "expected SimpleDualSheath [2HSword]/[2HAxe] Flags=Player enabled");
+				t.Check(stOn.modState.oarIedceHooked, "expected OAR-IEDConditionExtensions hooked");
+				t.Check(stOn.modState.iedDrawAnimActive, "expected iedDrawAnimActive=true when bIedIntegration=true");
+
+				SetSettings(true, true, false, true, false);
+				auto stOff = CaptureState();
+				t.Check(!stOff.modState.iedDrawAnimActive, "expected iedDrawAnimActive=false when bIedIntegration=false");
+				// Standalone fallback: 1H grip with sheathOnHip=false must still play 2H back-draw when integration is off
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				DrawAndWait(true);
+				ToggleGrip();
+				SettleMs(300);
+				t.CheckSheatheAndUnsheathe("standalone_fallback", true, false, false);
+				SetSettings(true, true, false, true, true);
+			} });
+
+			// 42. Equipped right & left 2H back/hip node placement + live sheathOnHip menu toggle
+			suite.push_back({ "42_ied_left_and_dual_2h_back_hip_nodes", [](TestContext& t) {
+				SetSettings(true, true, false, true, true);
+
+				// Dual 2H (different forms: Greatsword R + Warhammer L) while sheathed -> back nodes
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				SettleMs(200);
+				EquipItemAndWait(kIronWarhammer, kLeftHandSlot);
+				SettleMs(400);
+				auto stBack = CaptureState();
+				t.Check(stBack.weaponState == 0, "expected sheathed after dual 2H equip");
+				t.Check(stBack.modState.tracked == kIronGreatsword, "expected right 2H tracked immediately on sheathed auto-grip");
+				t.Check(stBack.modState.leftTracked == kIronWarhammer, "expected left 2H tracked");
+				t.Check(stBack.bones3P.weaponBack >= 1, "expected right 2H on WeaponBack (sheathOnHip=false)");
+				t.Check(stBack.bones3P.weaponBackAxeMaceLeft >= 1 || stBack.bones3P.weaponBackLeft >= 1,
+					"expected left 2H on WeaponBackAxeMaceLeft/WeaponBackLeft (sheathOnHip=false)");
+				t.Check(stBack.bones3P.weaponSword == 0 && stBack.bones3P.weaponMace == 0 && stBack.bones3P.weaponAxe == 0,
+					"expected no right hip weapon when sheathOnHip=false");
+				t.Check(stBack.bones3P.weaponSwordLeft == 0 && stBack.bones3P.weaponMaceLeft == 0 && stBack.bones3P.weaponAxeLeft == 0,
+					"expected no left hip weapon when sheathOnHip=false");
+
+				// Under IED integration, sheathOnHip is disabled to avoid fighting IED Gear Nodes:
+				// toggling sheathOnHip=true must keep both weapons on back nodes.
+				ToggleSheathOnHipLive(true);
+				SettleMs(300);
+				auto stIedStayBack = CaptureState();
+				t.Check(stIedStayBack.bones3P.weaponBack >= 1, "expected right 2H to stay on WeaponBack while IED integration is active");
+				t.Check(stIedStayBack.bones3P.weaponBackAxeMaceLeft >= 1 || stIedStayBack.bones3P.weaponBackLeft >= 1,
+					"expected left 2H to stay on left back node while IED integration is active");
+				t.Check(stIedStayBack.bones3P.weaponSword == 0 && stIedStayBack.bones3P.weaponMaceLeft == 0,
+					"expected hip nodes empty while IED integration is active");
+
+				// Disable IED integration (standalone mode) -> live hip toggle moves both hands to hip
+				SetSettings(true, true, false, true, false);
+				ToggleSheathOnHipLive(true);
+				SettleMs(300);
+				auto stHip = CaptureState();
+				t.Check(stHip.bones3P.weaponSword >= 1, "expected right greatsword moved to WeaponSword on standalone live hip toggle");
+				t.Check(stHip.bones3P.weaponMaceLeft >= 1, "expected left warhammer moved to WeaponMaceLeft on standalone live hip toggle");
+				t.Check(stHip.bones3P.weaponBack == 0, "expected WeaponBack empty after standalone live hip toggle");
+				t.Check(stHip.bones3P.weaponBackAxeMaceLeft == 0 && stHip.bones3P.weaponBackLeft == 0,
+					"expected left back nodes empty after standalone live hip toggle");
+
+				// Draw from hip -> both weapons must be in hands (WEAPON + SHIELD)
+				DrawAndWait(true);
+				SettleMs(300);
+				auto stHipDrawn = CaptureState();
+				t.Check(stHipDrawn.bones3P.weaponHand >= 1, "expected right 2H in WEAPON hand after hip draw");
+				t.Check(stHipDrawn.bones3P.shield >= 1, "expected left 2H in SHIELD hand after hip draw");
+				t.Check(stHipDrawn.bones3P.weaponSword == 0 && stHipDrawn.bones3P.weaponMaceLeft == 0,
+					"expected hip nodes empty while drawn");
+
+				// Sheathe back to hip, then live toggle true -> false: both return to back
+				DrawAndWait(false);
+				SettleMs(400);
+				ToggleSheathOnHipLive(false);
+				SettleMs(300);
+				auto stBack2 = CaptureState();
+				t.Check(stBack2.bones3P.weaponBack >= 1, "expected right greatsword returned to WeaponBack on live back toggle");
+				t.Check(stBack2.bones3P.weaponBackAxeMaceLeft >= 1 || stBack2.bones3P.weaponBackLeft >= 1,
+					"expected left warhammer returned to left back node on live back toggle");
+				t.Check(stBack2.bones3P.weaponSword == 0 && stBack2.bones3P.weaponMaceLeft == 0,
+					"expected hip nodes empty after live back toggle");
+			} });
+
+			// 43. Initial unsheathe vs subsequent unsheathe (no mid-draw stutter / no 2H clip bleed)
+			suite.push_back({ "43_ied_initial_vs_subsequent_unsheathe", [](TestContext& t) {
+				SetSettings(false, true, false, true, true);
+
+				// Equip 2H R + 2H L while sheathed -> check state BEFORE initial draw
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				SettleMs(200);
+				EquipItemAndWait(kIronWarhammer, kLeftHandSlot);
+				SettleMs(300);
+				auto stPre = CaptureState();
+				t.Check(stPre.graph3P.mode == 1, "expected iGripSwitchMode==1 BEFORE initial unsheathe (no mid-draw flip)");
+				t.Check(stPre.graph3P.rt == 1 || stPre.graph3P.rt == 3 || stPre.graph3P.rt == 4,
+					"expected iRightHandType==1H BEFORE initial unsheathe, got " + std::to_string(stPre.graph3P.rt));
+
+				// Initial unsheathe
+				const auto mark1 = EventMark();
+				DrawAndWait(true);
+				SettleMs(300);
+				auto stDraw1 = CaptureState();
+				int draws1 = 0;
+				{
+					std::lock_guard lock(g_eventMutex);
+					for (std::size_t i = mark1; i < g_events.size(); ++i) {
+						if (g_events[i].tag == "BeginWeaponDraw") ++draws1;
+					}
+				}
+				t.Check(draws1 == 1, "initial unsheathe: expected 1 BeginWeaponDraw, got " + std::to_string(draws1));
+				t.Check(stDraw1.graph3P.mode == 1, "initial unsheathe: expected mode==1");
+				t.Check(!ClipsContainAny(stDraw1.graph3P.clips, { "2hm_", "2hw_", "2hc_" }),
+					"initial unsheathe: unexpected 2H clip active after draw");
+
+				// Sheathe & 2nd unsheathe
+				t.CheckSheatheAndUnsheathe("subsequent_unsheathe_dual_2h", true, false, false);
+			} });
+
+			// 44. Favorited 2H weapons in IED must not overlap on the same back or hip side
+			suite.push_back({ "44_ied_favorited_2h_no_overlap", [](TestContext& t) {
+				struct IedSlotCounts {
+					int backRight{ 0 };
+					int backLeft{ 0 };
+					int hipLeft{ 0 };
+					int hipRight{ 0 };
+				};
+				auto CountIedDisplays = []() -> IedSlotCounts {
+					IedSlotCounts c{};
+					RunOnGameThread([&c] {
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						auto* root = player ? player->Get3D(false) : nullptr;
+						if (!root) return;
+						auto countObj = [&](const char* name) { return CountNodeChildren(root, name); };
+						c.backRight = countObj("WeaponBack") + countObj("OBJECT R WeaponBack") +
+						              countObj("WeaponBackAxeMace") + countObj("OBJECT R WeaponBackAxeMace");
+						c.backLeft  = countObj("WeaponBackLeft") + countObj("OBJECT R WeaponBackLeft") +
+						              countObj("WeaponBackAxeMaceLeft") + countObj("OBJECT R WeaponBackAxeMaceLeft");
+						c.hipLeft   = countObj("WeaponSword") + countObj("OBJECT R WeaponSword") +
+						              countObj("WeaponAxeLeft") + countObj("OBJECT R WeaponAxeLeft") +
+						              countObj("WeaponMaceLeft") + countObj("OBJECT R WeaponMaceLeft");
+						c.hipRight  = countObj("WeaponSwordLeft") + countObj("OBJECT R WeaponSwordLeft") +
+						              countObj("WeaponAxe") + countObj("OBJECT R WeaponAxe") +
+						              countObj("WeaponMace") + countObj("OBJECT R WeaponMace");
+					});
+					return c;
+				};
+				auto CheckNoSideOverlap = [&](const char* phase, const IedSlotCounts& c) {
+					t.Check(c.backRight <= 1, std::string(phase) + ": right back has >1 weapon (" + std::to_string(c.backRight) + ")");
+					t.Check(c.backLeft <= 1,  std::string(phase) + ": left back has >1 weapon (" + std::to_string(c.backLeft) + ")");
+					t.Check(c.hipLeft <= 1,   std::string(phase) + ": left hip has >1 weapon (" + std::to_string(c.hipLeft) + ")");
+					t.Check(c.hipRight <= 1,  std::string(phase) + ": right hip has >1 weapon (" + std::to_string(c.hipRight) + ")");
+				};
+
+				SetSettings(true, true, false, true, true);
+				SetItemFavorite(kIronGreatsword, true);
+				SetItemFavorite(kIronWarhammer, true);
+
+				// Neither equipped: both displayed by IED as favorites -> must be on opposite sides
+				ResetPlayerClean();
+				SleepMs(800);
+				CheckNoSideOverlap("neither_equipped", CountIedDisplays());
+
+				// Equip Warhammer in right hand (Greatsword still favorited): must not overlap on either side
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				SleepMs(600);
+				CheckNoSideOverlap("warhammer_equipped", CountIedDisplays());
+
+				// Equip Greatsword in right hand (Warhammer still favorited): must not overlap on either side
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				SleepMs(600);
+				CheckNoSideOverlap("greatsword_equipped", CountIedDisplays());
+
+				SetItemFavorite(kIronGreatsword, false);
+				SetItemFavorite(kIronWarhammer, false);
+			} });
 
 			return suite;
 		}
@@ -4648,9 +4873,11 @@ namespace GripSwitchTests
 					    << ", \"rt1\": " << s.graph1P.rt << ", \"re1\": " << s.graph1P.re << ", \"lt1\": " << s.graph1P.lt
 					    << ", \"mode1\": " << s.graph1P.mode
 					    << ", \"bones3\": {\"hand\":" << s.bones3P.weaponHand << ",\"back\":" << s.bones3P.weaponBack
+					    << ",\"backL\":" << s.bones3P.weaponBackLeft << ",\"backAxeL\":" << s.bones3P.weaponBackAxeMaceLeft
 					    << ",\"mace\":" << s.bones3P.weaponMace << ",\"axe\":" << s.bones3P.weaponAxe
-					    << ",\"sword\":" << s.bones3P.weaponSword << ",\"shield\":" << s.bones3P.shield
-					    << ",\"torch\":" << s.bones3P.torch << "}"
+					    << ",\"sword\":" << s.bones3P.weaponSword << ",\"swordL\":" << s.bones3P.weaponSwordLeft
+					    << ",\"axeL\":" << s.bones3P.weaponAxeLeft << ",\"maceL\":" << s.bones3P.weaponMaceLeft
+					    << ",\"shield\":" << s.bones3P.shield << ",\"torch\":" << s.bones3P.torch << "}"
 					    << ", \"bones1\": {\"hand\":" << s.bones1P.weaponHand << ",\"shield\":" << s.bones1P.shield
 					    << ",\"torch\":" << s.bones1P.torch << "},\n";
 					out << "            \"clips3\": [";

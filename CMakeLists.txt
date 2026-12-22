@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(GripSwitch VERSION 2.0.7 LANGUAGES CXX)
+project(GripSwitch VERSION 2.1.0 LANGUAGES CXX)
 
 include(FetchContent)
 
@@ -34,6 +34,7 @@ add_commonlibsse_plugin(${PROJECT_NAME}
 	SOURCES
 		src/PCH.h
 		src/diagnostics.h
+		src/ied_compat.h
 		src/main.cpp
 		src/test_ipc.h
 )
@@ -49,6 +50,9 @@ add_custom_target(package_mod
 	COMMAND ${CMAKE_COMMAND} -E rm -rf "${PACKAGE_STAGE_DIR}" "${PACKAGE_ZIP}"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${PACKAGE_STAGE_DIR}/SKSE/Plugins"
 	COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:${PROJECT_NAME}>" "${PACKAGE_STAGE_DIR}/SKSE/Plugins/"
+	COMMAND ${CMAKE_COMMAND} -E copy_directory
+		"${CMAKE_CURRENT_SOURCE_DIR}/ied/SKSE"
+		"${PACKAGE_STAGE_DIR}/SKSE"
 	COMMAND ${CMAKE_COMMAND} -E copy_directory
 		"${CMAKE_CURRENT_SOURCE_DIR}/behavior/Nemesis_Engine/mod/gripswitch"
 		"${PACKAGE_STAGE_DIR}/Nemesis_Engine/mod/gripswitch"

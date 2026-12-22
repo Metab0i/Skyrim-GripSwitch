@@ -11,9 +11,18 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [*]Rebindable grip toggle hotkey ([font=Courier New]iToggleKey = 34[/font] / [b]G[/b], [font=Courier New]iToggleDevice = 0[/font] / keyboard): supports any keyboard key or mouse button.
 [*]Auto-grip switch ([font=Courier New]bAutoGripSwitch = true[/font], on by default): automatically switches to 1H when equipping a left-hand spell, shield, torch, or off-hand weapon, and reverts to 2H when the left hand is unequipped.
 [*]Left-hand & dual-wield 2H weapons ([font=Courier New]bAllowLeftHand2H = true[/font], on by default): equip physical 2H weapons in the left hand (solo, with a right-hand 1H weapon or spell, or dual-wielding two 2H weapons, including two copies of the same weapon), with full left-hand and dual attacks, auto-grip integration, and SKSE cosave persistence.
-[*]1H sheathing position ([font=Courier New]bSheathOnHip = false[/font], hip sheathing off by default): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable [b]Sheathe 1H grip on hip[/b] ([font=Courier New]bSheathOnHip = true[/font]) to sheathe on the hip with 1H animations.
+[*]1H sheathing position ([font=Courier New]bSheathOnHip = false[/font], hip sheathing off by default): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable [b]Sheathe 1H grip on hip[/b] ([font=Courier New]bSheathOnHip = true[/font]) to sheathe on the hip with 1H animations. Disabled automatically while IED + Weapon Styles integration is active so IED manages sheath placement without conflicts.
+[*]IED / Weapon Styles integration ([font=Courier New]bIedIntegration = true[/font], on by default): enables soft integration with Immersive Equipment Displays, Simple Dual Sheath, and Weapon Styles when installed.
 [*]Remember weapon grip ([font=Courier New]bRememberWeaponGrip = true[/font], on by default): persists 1H grip per physical weapon across unequip/re-equip and saves via SKSE cosave (bound weapons are excluded).
 [*]On-screen grip notifications ([font=Courier New]bShowNotification = true[/font], on by default) and optional debug logging ([font=Courier New]bDebugLogging = false[/font], off by default).
+[/list]
+
+[b]Immersive Sheathing[/b]
+[list]
+[*]Optional soft integration with [b]Simple Dual Sheath[/b], [b]Immersive Equipment Displays (IED)[/b], [b]Weapon Styles[/b], and [b]OAR - IED Conditions[/b] (no hard dependency; auto-activates when detected).
+[*]Displays equipped and favorited right-hand and left-hand 2H weapons on opposite sides of the back or hip without overlapping, including dual-wielded 2H loadouts.
+[*]Hooks OAR - IED Conditions so gripped right-hand and left-hand 2H weapons play matching Weapon Styles draw and sheathe animations cleanly.
+[*]Ships two ready-to-merge IED Slot presets ([b]GripSwitch - 2H Left Back[/b] and [b]GripSwitch - 2H Hip[/b]) installed automatically into [font=Courier New]Data/SKSE/Plugins/IED/Profiles/Slot/[/font].
 [/list]
 
 [b]Other Features[/b]
@@ -38,12 +47,32 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [list]
 [*][b]SKSE Menu Framework[/b]: in-game settings & live key/mouse rebinding.
 [/list]
+[b]Optional (Recommended for Immersive Sheathing):[/b]
+[list]
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/50049][b]Simple Dual Sheath[/b][/url]: left-hand weapon sheathing and custom 2H left-hand sheath nodes.
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/62001][b]Immersive Equipment Displays (IED)[/b][/url]: visible equipped/favorited 2H gear placement via GripSwitch's bundled Slot presets.
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/85085][b]Weapon Styles - Draw-Sheathe animations for IED[/b][/url]: matching draw/sheathe animations for back and hip placements.
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/191990][b]Open Animation Replacer - IED Conditions - OAR 3.x Update[/b][/url] (recommended): required by Weapon Styles. Use this updated build instead of the older release, which no longer works on current OAR 3.x / AE.
+[/list]
 
 [size=4][b]Installation[/b][/size]
 [list=1]
-[*]Install with Vortex or Mod Organizer 2 (or extract into [font=Courier New]Data/[/font]).
+[*]Install with Vortex or Mod Organizer 2 (or extract into [font=Courier New]Data/[/font]). This installs the SKSE plugin, the Nemesis behavior patch, and the IED Slot presets under [font=Courier New]Data/SKSE/Plugins/IED/Profiles/Slot/[/font] (harmless if IED is not installed).
 [*]Run [b]Nemesis[/b] (or Pandora), check [b]GripSwitch[/b], update engine, and launch behavior engine.
 [*]Launch Skyrim through SKSE.
+[/list]
+
+[size=4][b]Immersive Sheathing Setup (Optional)[/b][/size]
+[list=1]
+[*]Install [url=https://www.nexusmods.com/skyrimspecialedition/mods/50049][b]Simple Dual Sheath[/b][/url], [url=https://www.nexusmods.com/skyrimspecialedition/mods/62001][b]Immersive Equipment Displays[/b][/url], [url=https://www.nexusmods.com/skyrimspecialedition/mods/85085][b]Weapon Styles - Draw-Sheathe animations for IED[/b][/url], and [url=https://www.nexusmods.com/skyrimspecialedition/mods/191990][b]Open Animation Replacer - IED Conditions - OAR 3.x Update[/b][/url] (plus their own prerequisites such as Open Animation Replacer).
+[*]In [font=Courier New]Data/SKSE/Plugins/SimpleDualSheath.ini[/font], enable left-hand 2H back sheathing by setting [font=Courier New]Flags=Player[/font] and [font=Courier New]SheathNode=WeaponBackLeft[/font] under [font=Courier New][2HSword][/font], and [font=Courier New]Flags=Player[/font] and [font=Courier New]SheathNode=WeaponBackAxeMaceLeft[/font] under [font=Courier New][2HAxe][/font].
+[*]Launch Skyrim, press [b]Backspace[/b] to open IED, and make sure [b]View -> Display manager[/b] is checked:
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.0/media/ied_step1_display_manager.jpg[/img]
+[*]In [b]Display manager - Equipment[/b], select [b]Global -> Player[/b], open the [b]Preset[/b] dropdown, and pick [b]GripSwitch - 2H Left Back[/b] (back) or [b]GripSwitch - 2H Hip[/b] (hip):
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.0/media/ied_step2_select_preset.jpg[/img]
+[*]Click [b]Merge[/b] to apply the preset:
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.0/media/ied_step3_merge_preset.jpg[/img]
+[*]Optional: to revert to GripSwitch's built-in hip toggle instead of IED, uncheck [b]IED / Weapon Styles integration[/b] ([font=Courier New]bIedIntegration = false[/font]) in SKSE Menu Framework or [font=Courier New]GripSwitch.ini[/font].
 [/list]
 
 [size=4][b]Configuration[/b][/size]

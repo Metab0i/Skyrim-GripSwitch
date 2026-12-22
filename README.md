@@ -13,9 +13,19 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 - **Rebindable grip toggle hotkey** (`iToggleKey = 34` / `G`, `iToggleDevice = 0` / keyboard): supports any keyboard key or mouse button.
 - **Auto-grip switch** (`bAutoGripSwitch = true`, *on by default*): automatically switches a wielded 2H weapon to 1H when equipping a left-hand spell, shield, torch, or 1H weapon (and vice versa), and reverts back to 2H when the left hand is unequipped.
 - **Left-hand & dual-wield 2H weapons** (`bAllowLeftHand2H = true`, *on by default*): equip physical 2H weapons directly in the left hand (solo, with a right-hand 1H weapon or spell, or dual-wielding two 2H weapons, including two copies of the same weapon), with full left-hand and dual attacks, auto-grip integration, and SKSE cosave persistence.
-- **1H sheathing position** (`bSheathOnHip = false`, *hip sheathing off by default*): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable **Sheathe 1H grip on hip** (`bSheathOnHip = true`) to sheathe on the hip with 1H animations.
+- **1H sheathing position** (`bSheathOnHip = false`, *hip sheathing off by default*): sheathes 1H-gripped 2H weapons on the back with full 2H back-sheathe and back-draw animations by default, or enable **Sheathe 1H grip on hip** (`bSheathOnHip = true`) to sheathe on the hip with 1H animations. Disabled automatically while IED + Weapon Styles integration is active so IED controls sheath placement without conflicts.
+- **IED / Weapon Styles integration** (`bIedIntegration = true`, *on by default*): enables soft integration with Immersive Equipment Displays, Simple Dual Sheath, and Weapon Styles when those mods are installed.
 - **Remember weapon grip** (`bRememberWeaponGrip = true`, *on by default*): remembers 1H grip per physical weapon across unequip/re-equip and saves/loads via SKSE cosave serialization (bound weapons are excluded).
 - **Notifications & debug logging** (`bShowNotification = true`, `bDebugLogging = false`): toggleable HUD notifications and diagnostic logging (`F4` state dump), all configurable in SKSE Menu Framework or `Data/SKSE/Plugins/GripSwitch.ini` under `[General]`.
+
+### Immersive Sheathing
+
+Optional soft integration with **Simple Dual Sheath**, **Immersive Equipment Displays (IED)**, **Weapon Styles**, and **OAR - IED Conditions** (no hard dependency; auto-activates when detected):
+
+- **Equipped & favorited 2H display on back or hip**: displays right-hand and left-hand 2H weapons (equipped and favorited) on opposite sides of the back or hip without overlapping, including dual-wielded 2H loadouts.
+- **Weapon Styles draw/sheathe animations**: hooks OAR - IED Conditions (`IED_HasEquipmentSlot` and `IED_NodeEquippedPlacement`) so gripped right-hand and left-hand 2H weapons trigger the matching Weapon Styles draw and sheathe animations cleanly on both initial and subsequent draws.
+- **Bundled IED Slot presets**: ships two ready-to-merge IED Slot profiles (`GripSwitch - 2H Left Back` and `GripSwitch - 2H Hip`) packaged directly into `Data/SKSE/Plugins/IED/Profiles/Slot/`.
+- **Conflict-free control**: automatically disables GripSwitch's built-in hip-sheathe toggle while IED integration is active and guides you to switch placement in IED (uncheck **IED / Weapon Styles integration** to fall back to standalone mode).
 
 ### Other Features
 
@@ -34,13 +44,19 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 - **Nemesis** (or **Pandora**): required to generate the included `GripSwitch` behavior patch (`behavior/Nemesis_Engine/mod/gripswitch/`).
 - **SKSE Menu Framework** *(optional)*: provides the in-game settings page with live key/mouse rebinding; without it, configure via `GripSwitch.ini`.
 
+### Optional (Recommended for Immersive Sheathing)
+
+- **[Simple Dual Sheath](https://www.nexusmods.com/skyrimspecialedition/mods/50049)**: enables left-hand weapon sheathing and custom 2H left-hand sheath nodes.
+- **[Immersive Equipment Displays (IED)](https://www.nexusmods.com/skyrimspecialedition/mods/62001)**: manages visible equipped/favorited 2H gear placement using GripSwitch's bundled Slot presets.
+- **[Weapon Styles - Draw-Sheathe animations for IED](https://www.nexusmods.com/skyrimspecialedition/mods/85085)**: provides matching draw/sheathe animations for back and hip placements.
+- **[Open Animation Replacer - IED Conditions - OAR 3.x Update](https://www.nexusmods.com/skyrimspecialedition/mods/191990)** *(recommended)*: required by Weapon Styles. Use this updated build instead of the older release, which no longer works on current OAR 3.x / AE.
+
 ## Installation
 
 1. Install **Address Library for SKSE Plugins**.
-2. Copy `GripSwitch.dll` into `Data/SKSE/Plugins/`.
-3. Copy `behavior/Nemesis_Engine/` into `Data/Nemesis_Engine/`.
-4. Run **Nemesis** (or Pandora), check **GripSwitch**, update engine, and launch behavior engine.
-5. Launch Skyrim through SKSE. If `Data/SKSE/Plugins/GripSwitch.ini` does not exist yet, it is automatically generated on first launch with default settings (and updated automatically whenever you change settings in SKSE Menu Framework):
+2. Install the release archive with Vortex or Mod Organizer 2 (or extract into `Data/`). This installs `Data/SKSE/Plugins/GripSwitch.dll`, the Nemesis patch under `Data/Nemesis_Engine/mod/gripswitch/`, and the IED Slot presets under `Data/SKSE/Plugins/IED/Profiles/Slot/` (harmless if IED is not installed).
+3. Run **Nemesis** (or Pandora), check **GripSwitch**, update engine, and launch behavior engine.
+4. Launch Skyrim through SKSE. If `Data/SKSE/Plugins/GripSwitch.ini` does not exist yet, it is automatically generated on first launch with default settings (and updated automatically whenever you change settings in SKSE Menu Framework):
 
 ```ini
 [General]
@@ -51,8 +67,38 @@ bRememberWeaponGrip = true
 bAutoGripSwitch = true
 bSheathOnHip = false
 bAllowLeftHand2H = true
+bIedIntegration = true
 bDebugLogging = false
 ```
+
+### Immersive Sheathing Setup (Optional)
+
+1. Install **[Simple Dual Sheath](https://www.nexusmods.com/skyrimspecialedition/mods/50049)**, **[Immersive Equipment Displays](https://www.nexusmods.com/skyrimspecialedition/mods/62001)**, **[Weapon Styles - Draw-Sheathe animations for IED](https://www.nexusmods.com/skyrimspecialedition/mods/85085)**, and **[Open Animation Replacer - IED Conditions - OAR 3.x Update](https://www.nexusmods.com/skyrimspecialedition/mods/191990)** (plus their own prerequisites such as Open Animation Replacer).
+2. In `Data/SKSE/Plugins/SimpleDualSheath.ini`, enable left-hand 2H sheathing for the player:
+
+```ini
+[2HSword]
+Flags=Player
+SheathNode=WeaponBackLeft
+
+[2HAxe]
+Flags=Player
+SheathNode=WeaponBackAxeMaceLeft
+```
+
+3. Launch Skyrim, press **Backspace** to open the IED menu, and make sure **View -> Display manager** is enabled:
+
+![Step 1: Open Display manager in IED](media/ied_step1_display_manager.jpg)
+
+4. In **Display manager - Equipment**, select **Global -> Player**, open the **Preset** dropdown, and choose **GripSwitch - 2H Left Back** (back sheathing) or **GripSwitch - 2H Hip** (hip sheathing):
+
+![Step 2: Select GripSwitch IED preset](media/ied_step2_select_preset.jpg)
+
+5. Click **Merge** to apply the preset:
+
+![Step 3: Click Merge to apply preset](media/ied_step3_merge_preset.jpg)
+
+6. *(Optional)* To switch back to GripSwitch's built-in hip toggle instead of IED, uncheck **IED / Weapon Styles integration** (`bIedIntegration = false`) in SKSE Menu Framework or `GripSwitch.ini`.
 
 ## How It Works
 
@@ -66,7 +112,7 @@ When toggling a two-handed weapon to one-handed grip, GripSwitch updates player 
    - `PlayerCharacter::ActorValueOwner::GetActorValue` (`kWeaponSpeedMult` / `kLeftWeaponSpeedMult`) & `hkbClipGenerator::Activate`: scales both normal and unbound power-attack swing speeds so 2H weapons keep their original 2H swing speed in right-hand 1H, left-hand 2H, and dual-wield attacks.
    - `AttackBlockHandler::ProcessButton`: temporarily scopes 1H weapon metadata only for the synchronous input call so blocking and bashing work with an empty left hand.
    - `PlayerCharacter::NotifyAnimationGraph`: when `bSheathOnHip = false`, temporarily switches to 2H graph variables around `Unequip` and `WeapEquip` so 1H-gripped two-handed weapons play full 2H back-sheathe and back-draw animations, then restores 1H variables on `WeaponSheathe` / `WeapEquip_Out`.
-3. **Equip/bound hooks & cosave**: Detours hooks on `ActorEquipManager::EquipObject`, `UnequipObject`, and `DoEquipSpell` handle weapon swaps, left-hand/dual-wield 2H equips, 2H bound summons, off-hand equips, and optional auto-grip switching (suppressing Skyrim's InventoryMenu right-hand auto-restore and scoping 1H metadata during left-hand equips); a vtable hook on `BoundItemEffect::ProcessEvent` prevents off-hand equips from dispelling a bound 2H weapon while preserving sheathe dispel; SKSE cosave callbacks (`GRPS`) persist active right-hand 1H grip, remembered per-weapon 1H grip, and left-hand 2H state across saves.
+3. **Equip/bound hooks, IED compatibility & cosave**: Detours hooks on `ActorEquipManager::EquipObject`, `UnequipObject`, and `DoEquipSpell` handle weapon swaps, left-hand/dual-wield 2H equips, 2H bound summons, off-hand equips, and optional auto-grip switching (suppressing Skyrim's InventoryMenu right-hand auto-restore and scoping 1H metadata during left-hand equips); a vtable hook on `BoundItemEffect::ProcessEvent` prevents off-hand equips from dispelling a bound 2H weapon while preserving sheathe dispel; optional runtime hooks (`src/ied_compat.h`) on OAR - IED Conditions translate gripped 2H equipment slots and back/hip placement hints for Weapon Styles; SKSE cosave callbacks (`GRPS`) persist active right-hand 1H grip, remembered per-weapon 1H grip, and left-hand 2H state across saves.
 
 ### Testing Modality
 
@@ -79,7 +125,7 @@ Because Skyrim behavior-graph and animation bugs rarely reproduce outside the li
   - **3D skeleton & effects**: checks 3P `NiNode` attachments (`WEAPON`, `WeaponBack`, `WeaponMace`/`WeaponAxe`/`WeaponSword`, `SHIELD`, `Torch`) and active bound-weapon magic effects (`boundEffectCount`) to catch invisible/detached weapons, wrong sheath placement, and stacked or prematurely dispelled bound weapons.
   - **Movement injection**: drives `PlayerControls::data.moveInputVec` and `running` on the game thread to test standing, walking, running, and rapid 4-diagonal erratic strafing during swings and unsheathes without needing window focus.
 - **Condition-based waits**: after each action, tests wait until GripSwitch reports no pending follow-up tasks or open timing windows and the player's equipment, graph, and clip state has held still, instead of sleeping a fixed time. The runner has no suite timeout: it returns when Skyrim exits after the last test, and `results.json` lists per-test wait time plus the slowest wait sites.
-- **Debugging & regression workflow**: `--filter <substring>` runs isolated tests in under a minute during root-cause debugging, `--tier smoke` runs one 3rd-person test per area as a quick check, `--rerun-failed` repeats only the last run's failures, and `--fail-fast` stops at the first failure. Every failure dumps a full JSON snapshot (graph variables, active 1P/3P clips, bone counts, and recent animation events) alongside `GripSwitch.log`. Once an isolated fix passes, the full 40-test suite (1P, 3P, and moving) runs end-to-end across static and bound 2H weapons, left-hand and dual-wield 2H loadouts, manual and auto-grip, hip and back sheathing, left-hand torch/shield/spell/dagger, remembered swaps, and movement to catch regressions before release.
+- **Debugging & regression workflow**: `--filter <substring>` runs isolated tests in under a minute during root-cause debugging, `--tier smoke` runs one 3rd-person test per area as a quick check, `--rerun-failed` repeats only the last run's failures, and `--fail-fast` stops at the first failure. Every failure dumps a full JSON snapshot (graph variables, active 1P/3P clips, bone counts, and recent animation events) alongside `GripSwitch.log`. Once an isolated fix passes, the full 44-test suite (1P, 3P, and moving) runs end-to-end across static and bound 2H weapons, left-hand and dual-wield 2H loadouts, manual and auto-grip, hip and back sheathing, IED/Weapon Styles integration, left-hand torch/shield/spell/dagger, remembered swaps, and movement to catch regressions before release.
 
 ## Building from Source
 
