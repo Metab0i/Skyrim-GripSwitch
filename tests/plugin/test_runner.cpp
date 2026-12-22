@@ -1535,13 +1535,13 @@ namespace GripSwitchTests
 						a_when + ": expected 2H back-sheathe animation (rt=5/6), got rt=" + std::to_string(sheatheRt));
 				}
 
-				if (a_expect1H && a_sheathOnHip) {
+				if (a_expect1H && a_sheathOnHip && !stSheathed.modState.iedDrawAnimActive) {
 					const bool onHip = (stSheathed.bones3P.weaponMace > 0 ||
 					                    stSheathed.bones3P.weaponAxe > 0 ||
 					                    stSheathed.bones3P.weaponSword > 0);
 					Check(onHip, a_when + ": expected weapon on hip bone when sheathOnHip=true");
 				} else {
-					Check(stSheathed.bones3P.weaponBack > 0, a_when + ": expected weapon on WeaponBack when 2H or sheathOnHip=false");
+					Check(stSheathed.bones3P.weaponBack > 0, a_when + ": expected weapon on WeaponBack when 2H or sheathOnHip=false/IED-managed");
 				}
 				CheckRenderedModels(stSheathed, a_when + " [sheathed]");
 
@@ -1584,6 +1584,7 @@ namespace GripSwitchTests
 				// Count BeginWeaponDraw events to detect double-draw cut-off & check draw animation type
 				auto evs = GetEventsSnapshot();
 				int drawStarts = 0;
+				int weaponDraws = 0;
 				std::int32_t drawRt = -1;
 				for (std::size_t i = markDraw; i < evs.size(); ++i) {
 					if (evs[i].tag == "BeginWeaponDraw") {
@@ -1591,9 +1592,17 @@ namespace GripSwitchTests
 							drawRt = evs[i].rt;
 						}
 						++drawStarts;
+					} else if (evs[i].tag == "weaponDraw") {
+						++weaponDraws;
 					}
 				}
-				Check(drawStarts == 1, a_when + ": expected 1 BeginWeaponDraw, got " + std::to_string(drawStarts));
+				// In 1st person with a 1H draw + shield (lt=10), vanilla 1P emits BeginWeaponDraw for both
+				// the right-hand weapon clip and the left-hand shield clip while weaponDraw fires once.
+				const bool allowed1PShieldDualStart =
+					stDrawn.firstPerson && stDrawn.graph1P.lt == 10 &&
+					drawRt >= 1 && drawRt <= 4 && drawStarts == 2 && weaponDraws == 1;
+				Check(drawStarts == 1 || allowed1PShieldDualStart,
+					a_when + ": expected 1 BeginWeaponDraw, got " + std::to_string(drawStarts));
 				auto joinClips = [](const std::vector<std::string>& v) {
 					std::string out;
 					for (std::size_t i = 0; i < v.size(); ++i) {
@@ -1668,15 +1677,14 @@ namespace GripSwitchTests
 					}
 				}
 				Check(sheathed, a_when + ": WeaponSheathe did not fire");
-				if (a_expect1H && a_sheathOnHip) {
+				auto st = CaptureState();
+				if (a_expect1H && (a_sheathOnHip || st.modState.iedDrawAnimActive)) {
 					Check(sheatheRt == 1 || sheatheRt == 2 || sheatheRt == 3 || sheatheRt == 4,
-						a_when + ": expected 1H hip-sheathe (rt=1/2/3/4), got rt=" + std::to_string(sheatheRt));
+						a_when + ": expected 1H sheathe (rt=1/2/3/4), got rt=" + std::to_string(sheatheRt));
 				} else {
 					Check(sheatheRt == 5 || sheatheRt == 6,
 						a_when + ": expected 2H back-sheathe (rt=5/6), got rt=" + std::to_string(sheatheRt));
 				}
-
-				auto st = CaptureState();
 				Check(st.boundEffectCount == 0,
 					a_when + ": bound 2H effect did not dispel on sheathe (boundEffectCount=" + std::to_string(st.boundEffectCount) + ")");
 				Check(st.boundInventoryCount == 0,
@@ -1776,7 +1784,7 @@ namespace GripSwitchTests
 			} });
 
 			suite.push_back({ "03_manual_warhammer_hip", [](TestContext& t) {
-				SetSettings(true, false, true);
+				SetSettings(true, false, true, true, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
 				SettleMs(250);
 				DrawAndWait(true);
@@ -2049,9 +2057,14 @@ namespace GripSwitchTests
 						break;
 					}
 				}
-				t.Check(bSheatheRt == 5 || bSheatheRt == 6,
-					"bound 2H back-sheathe (sheathOnHip=false) expected 2H sheathe (rt=5/6), got rt=" + std::to_string(bSheatheRt));
 				auto stBoundSh = CaptureState();
+				if (stBoundSh.modState.iedDrawAnimActive) {
+					t.Check(bSheatheRt >= 1 && bSheatheRt <= 4,
+						"bound 2H back-sheathe (IED active) expected 1H sheathe (rt=1..4), got rt=" + std::to_string(bSheatheRt));
+				} else {
+					t.Check(bSheatheRt == 5 || bSheatheRt == 6,
+						"bound 2H back-sheathe (sheathOnHip=false) expected 2H sheathe (rt=5/6), got rt=" + std::to_string(bSheatheRt));
+				}
 				t.Check(stBoundSh.boundEffectCount == 0, "bound 2H must dispel on back-sheathe in 1H mode");
 			} });
 
@@ -2238,7 +2251,11 @@ namespace GripSwitchTests
 					t.Check(stD.graph3P.lt == 10, "sheathed shield+warhammer draw should keep lt=10");
 					const bool played2H = ClipsContainAny(clipsD, { "2hm_equip", "2hw_equip", "2hc_equip" });
 					const bool played1H = ClipsContainAny(clipsD, { "1hm_equip" });
-					t.Check(played2H && !played1H, "sheathed shield+warhammer back-draw should play 2H equip clip");
+					if (stD.modState.iedDrawAnimActive) {
+						t.Check(!played2H, "sheathed shield+warhammer back-draw (IED active) should not play vanilla 2H equip clip");
+					} else {
+						t.Check(played2H && !played1H, "sheathed shield+warhammer back-draw should play 2H equip clip");
+					}
 					t.CheckCanSwing("sheathed shield+warhammer swing", MoveMode::kErratic);
 					t.CheckCanBlock("sheathed shield+warhammer block");
 				}
@@ -2267,7 +2284,11 @@ namespace GripSwitchTests
 					t.Check(stS.graph3P.mode == 1, "drawn shield -> equip 2H warhammer should end in 1H mode");
 					const bool played2H = ClipsContainAny(clipsS, { "2hm_equip", "2hw_equip", "2hc_equip" });
 					const bool played1H = ClipsContainAny(clipsS, { "1hm_equip" });
-					t.Check(played2H && !played1H, "drawn shield -> equip 2H warhammer should play 2H back-draw clip");
+					if (stS.modState.iedDrawAnimActive) {
+						t.Check(!played2H, "drawn shield -> equip 2H warhammer (IED active) should not play vanilla 2H equip clip");
+					} else {
+						t.Check(played2H && !played1H, "drawn shield -> equip 2H warhammer should play 2H back-draw clip");
+					}
 					t.CheckCanSwing("drawn shield -> equip 2H warhammer swing", MoveMode::kErratic);
 					t.CheckCanBlock("drawn shield -> equip 2H warhammer block");
 				}
@@ -3331,10 +3352,14 @@ namespace GripSwitchTests
 								break;
 							}
 						}
-						t.Check(drawRt == 5 || drawRt == 6,
-							pfx + ": expected 2H back-draw BeginWeaponDraw rt=5/6, got rt=" + std::to_string(drawRt));
-
 						auto st = CaptureState();
+						if (st.modState.iedDrawAnimActive) {
+							t.Check(drawRt >= 1 && drawRt <= 4,
+								pfx + ": expected 1H Weapon Styles draw BeginWeaponDraw rt=1..4, got rt=" + std::to_string(drawRt));
+						} else {
+							t.Check(drawRt == 5 || drawRt == 6,
+								pfx + ": expected 2H back-draw BeginWeaponDraw rt=5/6, got rt=" + std::to_string(drawRt));
+						}
 						t.Check(st.weaponState == static_cast<int>(RE::WEAPON_STATE::kDrawn),
 							pfx + ": expected kDrawn after LMB draw");
 						t.Check(st.graph3P.mode == 1, pfx + ": expected 3P mode=1 after back-draw completes");
@@ -3614,9 +3639,14 @@ namespace GripSwitchTests
 						break;
 					}
 				}
-				t.Check(drawRt == 5 || drawRt == 6,
-					"Dual2H back-draw: expected 2H back-draw BeginWeaponDraw rt=5/6, got " + std::to_string(drawRt));
 				auto stRedraw = CaptureState();
+				if (stRedraw.modState.iedDrawAnimActive) {
+					t.Check(drawRt >= 1 && drawRt <= 4,
+						"Dual2H back-draw (IED active): expected 1H Weapon Styles BeginWeaponDraw rt=1..4, got " + std::to_string(drawRt));
+				} else {
+					t.Check(drawRt == 5 || drawRt == 6,
+						"Dual2H back-draw: expected 2H back-draw BeginWeaponDraw rt=5/6, got " + std::to_string(drawRt));
+				}
 				t.Check(stRedraw.graph3P.rt == 4 && stRedraw.graph3P.lt == 1 && stRedraw.graph3P.mode == 1,
 					"Dual2H redraw: expected rt=4, lt=1, mode=1");
 				t.CheckNoH2H(stRedraw, "Dual2H redraw");
@@ -4224,15 +4254,23 @@ namespace GripSwitchTests
 							break;
 						}
 					}
+					auto stPost = CaptureState();
 					t.Check(beganDraw, pfx + ": BeginWeaponDraw did not fire on menu close");
-					t.Check(drawRt == 5 || drawRt == 6,
-						pfx + ": expected 2H back-draw (rt=5/6) on menu close, got rt=" + std::to_string(drawRt));
-					t.Check(drawMode == 0,
-						pfx + ": expected iGripSwitchMode=0 at BeginWeaponDraw, got " + std::to_string(drawMode));
 					const bool saw2HClip = ClipsContainAny(midClips3P, { "2hm_equip", "2hw_equip", "2hc_equip" });
 					const bool saw1HClip = ClipsContainAny(midClips3P, { "1hm_equip" });
-					t.Check(saw2HClip && !saw1HClip,
-						pfx + ": expected 2H equip clip without 1hm_equip on menu close");
+					if (stPost.modState.iedDrawAnimActive) {
+						t.Check(drawRt >= 1 && drawRt <= 4,
+							pfx + ": expected 1H Weapon Styles draw (rt=1..4) on menu close, got rt=" + std::to_string(drawRt));
+						t.Check(!saw2HClip,
+							pfx + ": unexpected vanilla 2H equip clip under IED integration on menu close");
+					} else {
+						t.Check(drawRt == 5 || drawRt == 6,
+							pfx + ": expected 2H back-draw (rt=5/6) on menu close, got rt=" + std::to_string(drawRt));
+						t.Check(drawMode == 0,
+							pfx + ": expected iGripSwitchMode=0 at BeginWeaponDraw, got " + std::to_string(drawMode));
+						t.Check(saw2HClip && !saw1HClip,
+							pfx + ": expected 2H equip clip without 1hm_equip on menu close");
+					}
 					checkDualAnimHealth(pfx + " [post-menu-draw]", kIronGreatsword);
 				}
 				}
