@@ -1599,7 +1599,7 @@ namespace GripSwitchTests
 				// In 1st person with a 1H draw + shield (lt=10), vanilla 1P emits BeginWeaponDraw for both
 				// the right-hand weapon clip and the left-hand shield clip while weaponDraw fires once.
 				const bool allowed1PShieldDualStart =
-					stDrawn.firstPerson && stDrawn.graph1P.lt == 10 &&
+					stDrawn.isFirstPerson && stDrawn.graph1P.lt == 10 &&
 					drawRt >= 1 && drawRt <= 4 && drawStarts == 2 && weaponDraws == 1;
 				Check(drawStarts == 1 || allowed1PShieldDualStart,
 					a_when + ": expected 1 BeginWeaponDraw, got " + std::to_string(drawStarts));
