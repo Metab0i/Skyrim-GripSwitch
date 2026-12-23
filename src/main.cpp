@@ -681,14 +681,16 @@ namespace GripSwitch
 			}
 			return false;
 		}
-		bool HasActiveEquipClip(RE::Actor* a_player, bool a_twoHandOnly = false, bool a_weaponOnly = false)
+		template <class Match>
+		bool HasActiveClip(RE::Actor* a_player, Match a_match, bool a_thirdPersonOnly = false)
 		{
 			RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
 			if (!a_player || !a_player->GetAnimationGraphManager(mgr) || !mgr || mgr->graphs.empty()) {
 				return false;
 			}
-			for (const auto& graphPtr : mgr->graphs) {
-				auto* graph = graphPtr.get();
+			const auto count = a_thirdPersonOnly ? 1u : mgr->graphs.size();
+			for (std::uint32_t g = 0; g < count; ++g) {
+				auto* graph = mgr->graphs[g].get();
 				if (!graph || !graph->behaviorGraph || !graph->behaviorGraph->activeNodes) {
 					continue;
 				}
@@ -696,34 +698,36 @@ namespace GripSwitch
 					auto& ni = (*graph->behaviorGraph->activeNodes)[i];
 					auto* node = ni.nodeClone ? ni.nodeClone : ni.nodeTemplate;
 					auto* clip = skyrim_cast<RE::hkbClipGenerator*>(node);
-					if (!clip || !clip->animationName.c_str()) {
-						continue;
-					}
-					std::string name(clip->animationName.c_str());
-					for (auto& c : name) {
-						c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-					}
-					if (a_twoHandOnly) {
-						if (name.find("2hc_equip") != std::string::npos ||
-							name.find("2hw_equip") != std::string::npos ||
-							name.find("2hm_equip") != std::string::npos) {
-							return true;
-						}
-					} else if (a_weaponOnly) {
-						if (name.find("hm_equip") != std::string::npos ||
-							name.find("hw_equip") != std::string::npos ||
-							name.find("hc_equip") != std::string::npos ||
-							name.find("axe_equip") != std::string::npos ||
-							name.find("mac_equip") != std::string::npos ||
-							name.find("dag_equip") != std::string::npos) {
-							return true;
-						}
-					} else if (name.find("equip") != std::string::npos) {
+					if (clip && clip->animationName.c_str() && a_match(clip->animationName.c_str())) {
 						return true;
 					}
 				}
 			}
 			return false;
+		}
+
+		bool HasActiveEquipClip(RE::Actor* a_player, bool a_twoHandOnly = false, bool a_weaponOnly = false)
+		{
+			return HasActiveClip(a_player, [=](const char* a_name) {
+				std::string name(a_name);
+				for (auto& c : name) {
+					c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+				}
+				if (a_twoHandOnly) {
+					return name.find("2hc_equip") != std::string::npos ||
+						name.find("2hw_equip") != std::string::npos ||
+						name.find("2hm_equip") != std::string::npos;
+				}
+				if (a_weaponOnly) {
+					return name.find("hm_equip") != std::string::npos ||
+						name.find("hw_equip") != std::string::npos ||
+						name.find("hc_equip") != std::string::npos ||
+						name.find("axe_equip") != std::string::npos ||
+						name.find("mac_equip") != std::string::npos ||
+						name.find("dag_equip") != std::string::npos;
+				}
+				return name.find("equip") != std::string::npos;
+			});
 		}
 
 
@@ -3004,6 +3008,61 @@ namespace GripSwitch
 			}
 		}
 
+		RE::FormID GetIedRightGripId() noexcept
+		{
+			return g_tracked ? g_tracked :
+				(g_deferredAutoGrip.load(std::memory_order_acquire) ? g_armed.load(std::memory_order_acquire) : 0);
+		}
+
+		bool IsTrackedIedHipWeapon(RE::PlayerCharacter* a_player)
+		{
+			const auto rightId = GetIedRightGripId();
+			if (!(rightId || g_leftTracked) || GetPlacementMode() != PlacementMode::IedManaged) return false;
+			auto atHip = [a_player](RE::FormID a_id, bool a_left) {
+				if (!a_id) return false;
+				auto* form = a_player->GetEquippedObject(a_left);
+				auto* weapon = form && form->GetFormID() == a_id ? form->As<RE::TESObjectWEAP>() : nullptr;
+				return weapon && IedCompat::IsWeaponAtHip(a_player, weapon, a_left);
+			};
+			return atHip(rightId, false) || atHip(g_leftTracked, true);
+		}
+
+		using ReadyWeaponProcessButtonFn = void (*)(RE::ReadyWeaponHandler*, RE::ButtonEvent*, RE::PlayerControlsData*);
+		ReadyWeaponProcessButtonFn g_readyWeaponProcessButton{};
+
+		void OnReadyWeaponProcessButton(
+			RE::ReadyWeaponHandler* a_this, RE::ButtonEvent* a_event, RE::PlayerControlsData* a_data)
+		{
+			if (a_event->IsPressed()) {
+				if (auto* player = RE::PlayerCharacter::GetSingleton(); player && IsTrackedIedHipWeapon(player)) {
+					using State = RE::WEAPON_STATE;
+					const auto state = player->AsActorState()->GetWeaponState();
+					if (!a_event->IsDown() || (state != State::kDrawn && state != State::kSheathed)) return;
+					// The native handler leaves the settled weapon state synchronously. The graph can
+					// mark the next state settled before the transition clip has finished blending.
+					auto* camera = RE::PlayerCamera::GetSingleton();
+					if (HasActiveClip(player, [](std::string_view a_name) {
+						auto contains = [a_name](std::string_view a_part) {
+							return !std::ranges::search(a_name, a_part, [](char a, char b) {
+								return std::tolower(static_cast<unsigned char>(a)) == b;
+							}).empty();
+						};
+						return contains("_equip") || contains("_unequip");
+					}, !(camera && camera->IsInFirstPerson()))) return;
+				}
+			}
+			g_readyWeaponProcessButton(a_this, a_event, a_data);
+		}
+
+		void InstallReadyWeaponHook()
+		{
+			const std::size_t idx = REL::Module::IsVR() ? 0x06 : REL::VersionShift(
+				0x04, RE::PlayerInputHandler::kAE1799AddedVFuncCount, SKSE::RUNTIME_SSE_1_7_99);
+			REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_ReadyWeaponHandler[0] };
+			g_readyWeaponProcessButton = reinterpret_cast<ReadyWeaponProcessButtonFn>(
+				vtbl.write_vfunc(idx, reinterpret_cast<std::uintptr_t>(OnReadyWeaponProcessButton)));
+		}
+
 		bool OnPlayerNotifyAnimationGraph(RE::IAnimationGraphManagerHolder* a_this, const RE::BSFixedString& a_eventName)
 		{
 			if (a_eventName == "MoveStart" &&
@@ -3147,6 +3206,7 @@ namespace GripSwitch
 				boundVtbl.write_vfunc(0x1, reinterpret_cast<std::uintptr_t>(OnBoundInventoryEvent)));
 			InstallPlayerAVHook();
 			InstallAttackBlockHook();
+			InstallReadyWeaponHook();
 			InstallPlayerNotifyAnimGraphHook();
 			InstallClipSpeedHook();
 			return g_boundProcessEvent != nullptr;
@@ -3710,7 +3770,7 @@ namespace GripSwitch
 				IedCompat::Init({
 					[] { return Settings::Get().iedIntegration; },
 					[] { return IsHipSheatheActive(); },
-					[] { return g_tracked != 0 || (g_deferredAutoGrip.load(std::memory_order_acquire) && g_armed.load(std::memory_order_acquire) != 0); },
+					[] { return GetIedRightGripId() != 0; },
 					[] { return g_leftTracked != 0; },
 					[] { return g_oarOneHandType.load(std::memory_order_acquire) != 0 || (g_deferredAutoGrip.load(std::memory_order_acquire) && g_armed.load(std::memory_order_acquire) != 0); },
 					[] { return g_leftOarOneHandType.load(std::memory_order_acquire) != 0; },

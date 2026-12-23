@@ -6569,6 +6569,186 @@ namespace GripSwitchTests
 				}
 			} });
 
+			suite.push_back({ "53_ied_ready_weapon_burst", [=](TestContext& t) {
+				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll")) return;
+				using State = RE::WEAPON_STATE;
+				enum class Press { Tap, DuringTransition, Tail, Held };
+				auto hasTransition = [](const GraphSnapshot& graph) {
+					return ClipsContainAny(graph.clips, { "_equip", "_unequip" });
+				};
+				auto ready = [&](const std::string& label, int press, Press kind = Press::Tap) {
+					return RunOnGameThread([&] {
+						auto* pc = RE::PlayerControls::GetSingleton();
+						auto* handler = pc ? pc->readyWeaponHandler : nullptr;
+						auto* events = RE::UserEvents::GetSingleton();
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						if (!handler || !events || !player) return false;
+						if (kind == Press::DuringTransition || kind == Press::Tail) {
+							const auto state = player->AsActorState()->GetWeaponState();
+							if (state == State::kDrawn || state == State::kSheathed) {
+								RE::BSTSmartPointer<RE::BSAnimationGraphManager> mgr;
+								if (!player->GetAnimationGraphManager(mgr) || !mgr || mgr->graphs.empty()) return false;
+								auto* camera = RE::PlayerCamera::GetSingleton();
+								if (!hasTransition(ReadGraph(mgr->graphs[0].get())) &&
+									!(camera && camera->IsInFirstPerson() && mgr->graphs.size() > 1 &&
+										hasTransition(ReadGraph(mgr->graphs[1].get())))) return false;
+							} else if (kind == Press::Tail) {
+								return false;
+							}
+						}
+						bool handled = false;
+						for (const bool down : { true, false }) {
+							if (auto* ev = RE::ButtonEvent::Create(RE::INPUT_DEVICE::kKeyboard,
+									events->readyWeapon, 0x13, down ? 1.0f : 0.0f,
+									down && kind != Press::Held ? 0.0f : 0.25f)) {
+								const bool accepted = handler->IsInputEventHandlingEnabled() && handler->CanProcess(ev);
+								SKSE::log::info("READY_BURST [{}] tick={} press={} down={} accepted={} ws={}",
+									label, NowMs(), press, down, accepted,
+									static_cast<int>(player->AsActorState()->GetWeaponState()));
+								if (accepted) handler->ProcessButton(ev, &pc->data);
+								if (down) handled = accepted;
+								delete ev;
+							}
+						}
+						return handled;
+					});
+				};
+				auto isStable = [&](const StateSnapshot& state) {
+					return (state.weaponState == static_cast<int>(State::kSheathed) ||
+						state.weaponState == static_cast<int>(State::kDrawn)) &&
+						!hasTransition(state.graph3P) && (!state.isFirstPerson || !hasTransition(state.graph1P));
+				};
+				auto waitForState = [&](State target) {
+					const auto deadline = NowMs() + 3200;
+					while (NowMs() < deadline) {
+						const auto state = CaptureState();
+						if (state.weaponState == static_cast<int>(target) && isStable(state)) return true;
+						SleepMs(30);
+					}
+					return false;
+				};
+				enum class Grip { Left, Right, Deferred };
+				for (const auto grip : { Grip::Left, Grip::Right, Grip::Deferred }) {
+					const bool left = grip == Grip::Left;
+					const bool deferred = grip == Grip::Deferred;
+					if (deferred && (g_locomotionMode || g_firstPersonMode)) continue;
+					auto equip = [&] {
+						ResetPlayerClean();
+						SetSettings(true, deferred, false, true, !deferred);
+						EquipItemAndWait(kIronWarhammer, left ? kLeftHandSlot : kBothHandsSlot);
+						if (deferred) {
+							EquipItemAndWait(kIronShield, kLeftHandSlot);
+							// IED normally applies auto-grip immediately. Enable it with a draw already armed.
+							SetSettings(true, true, false, true, true);
+						} else if (!left) {
+							DrawAndWait(true);
+							ToggleGrip();
+							SettleMs(400);
+							DrawAndWait(false);
+						}
+					};
+					equip();
+					const auto setup = CaptureState();
+					const auto scene = InspectIedScene();
+					if (deferred && !scene.hipPresetActive) continue;
+					const auto label = std::format("{}/{}/{}", scene.hipPresetActive ? "hips" : "back",
+						left ? "left-only" : (deferred ? "deferred-auto-grip" : "right-only-1h"),
+						g_locomotionMode ? "moving" : (setup.isFirstPerson ? "1p" : "3p"));
+					auto armed = [](const StateSnapshot& state) {
+						return state.leftForm == kIronShield && state.modState.tracked == 0 && state.modState.armed == kIronWarhammer;
+					};
+					const bool equipped = setup.modState.iedDrawAnimActive &&
+						(deferred ? armed(setup) : left ? (setup.rightForm == 0 && setup.modState.leftTracked == kIronWarhammer) :
+							(setup.leftForm == 0 && setup.modState.tracked == kIronWarhammer));
+					t.Check(equipped, label + ": expected IED active and the specified grip setup");
+					if (!equipped) continue;
+					SKSE::log::info("READY_BURST [{}] setup {}", label, FormatScene(scene));
+					for (const bool draw : { true, false }) {
+						if (deferred && !draw) continue;
+						const auto trial = label + (draw ? "/during-draw" : "/during-sheathe");
+						const auto start = draw ? State::kSheathed : State::kDrawn;
+						const auto target = draw ? State::kDrawn : State::kSheathed;
+						auto prepare = [&](State state) {
+							if (!deferred) DrawAndWait(state == State::kDrawn);
+							return waitForState(state) && (!deferred || armed(CaptureState()));
+						};
+						const bool control = prepare(start) && ready(trial + "/control", 0) && waitForState(target);
+						t.Check(control, trial + ": one Ready Weapon press did not complete control transition");
+						if (!control) continue;
+						if (deferred) equip();
+						const bool prepared = prepare(start);
+						t.Check(prepared, trial + ": could not return to a stable starting state");
+						if (!prepared) continue;
+						ClearEvents();
+						const bool hips = scene.hipPresetActive;
+						bool sentDuringTransition = false;
+						bool sentInTail = false;
+						const auto t0 = NowMs();
+						int press = 0;
+						int prev = -1;
+						std::vector<std::string> clips;
+						constexpr int taps = 15;
+						constexpr unsigned intervalMs = 125;
+						const auto settleMs = hips ? 3200u : 5000u;
+						while (NowMs() - t0 < (taps - 1) * intervalMs + settleMs) {
+							if (press < taps && NowMs() - t0 >= intervalMs * static_cast<unsigned>(press)) {
+								const auto kind = hips && press != 0 ? Press::DuringTransition : Press::Tap;
+								const bool sent = ready(trial, press++, kind);
+								if (kind == Press::DuringTransition && sent) sentDuringTransition = true;
+							}
+							const auto s = CaptureState();
+							if (hips && !sentInTail && s.weaponState == static_cast<int>(target) && !isStable(s)) {
+								sentInTail = ready(trial + "/tail", press, Press::Tail);
+							}
+							const auto& graph = s.isFirstPerson ? s.graph1P : s.graph3P;
+							if (prev != s.weaponState || clips != graph.clips) {
+								std::string clipNames;
+								for (const auto& clip : graph.clips) {
+									if (!clipNames.empty()) clipNames += ',';
+									clipNames += clip;
+								}
+								SKSE::log::info("READY_BURST [{}] tick={} +{}ms ws={} speed={:.0f} lt={} rt={} iState={} handL={} handR={} clips=[{}]",
+									trial, NowMs(), NowMs() - t0, s.weaponState, s.speed, graph.lt, graph.rt, graph.iState,
+									s.bones3P.shield, s.bones3P.weaponHand, clipNames);
+								prev = s.weaponState;
+								clips = graph.clips;
+							}
+							SleepMs(30);
+						}
+						if (hips) {
+							t.Check(sentDuringTransition, trial + ": no extra press was sent during the transition");
+							if (!left && !deferred) t.Check(sentInTail, trial + ": no extra press was sent during the clip tail");
+							t.Check(ready(trial + "/held", 0, Press::Held), trial + ": held press was not delivered");
+							SleepMs(100);
+						}
+						bool reversedWithoutFreshPress = false;
+						for (const auto& e : GetEventsSnapshot()) {
+							const auto tag = ToLower(e.tag);
+							reversedWithoutFreshPress |= tag == (draw ? "beginweaponsheathe" : "beginweapondraw");
+							if (tag.find("weapon") != std::string::npos || tag.find("equip") != std::string::npos || tag == "attackstop") {
+								SKSE::log::info("READY_BURST [{}] event +{}ms {} lt={} rt={} iState={}",
+									trial, e.ms + g_runStartMs - t0, e.tag, e.lt, e.rt, e.iState);
+							}
+						}
+						const auto settled = CaptureState();
+						const bool stable = isStable(settled);
+						t.Check(stable, trial + ": burst did not settle");
+						if (hips) {
+							t.Check(settled.weaponState == static_cast<int>(target) && !reversedWithoutFreshPress,
+								trial + ": a mid-transition or held press carried over into another transition");
+							if (deferred) t.Check(settled.modState.tracked == kIronWarhammer, trial + ": draw did not engage auto-grip");
+						}
+						if (!stable) continue;
+						const auto next = settled.weaponState == static_cast<int>(State::kDrawn) ? State::kSheathed : State::kDrawn;
+						const bool accepted = ready(trial + "/fresh", 0);
+						const bool recovered = waitForState(next);
+						SKSE::log::info("READY_BURST [{}] result settled={} next={} recovered={} final={}", trial,
+							settled.weaponState, static_cast<int>(next), recovered, static_cast<int>(GetWeaponState()));
+						t.Check(accepted && recovered, trial + ": a fresh Ready Weapon press did not complete the next transition");
+					}
+				}
+			} });
+
 			return suite;
 		}
 
