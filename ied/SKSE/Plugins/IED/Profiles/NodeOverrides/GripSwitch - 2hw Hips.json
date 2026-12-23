@@ -44,6 +44,50 @@
 					],
 					"xfrmflags": 0
 				}
+			},
+			"CME WeaponBackLeftFSM": {
+				"f": {
+					"flags": 0,
+					"override_flags": 0,
+					"pos": [
+						-7,
+						2,
+						-2
+					],
+					"xfrmflags": 0
+				},
+				"m": {
+					"flags": 0,
+					"override_flags": 0,
+					"pos": [
+						-7,
+						2,
+						-2
+					],
+					"xfrmflags": 0
+				}
+			},
+			"CME WeaponBackAxeMaceLeftFSM": {
+				"f": {
+					"flags": 0,
+					"override_flags": 0,
+					"pos": [
+						-7,
+						2,
+						-2
+					],
+					"xfrmflags": 0
+				},
+				"m": {
+					"flags": 0,
+					"override_flags": 0,
+					"pos": [
+						-7,
+						2,
+						-2
+					],
+					"xfrmflags": 0
+				}
 			}
 		},
 		"flags": 0,
@@ -71,10 +115,34 @@
 					"parent_flags": 0,
 					"target": "MOV WeaponBackAxeMaceFSM"
 				}
+			},
+			"WeaponBackLeft": {
+				"f": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackLeftFSM"
+				},
+				"m": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackLeftFSM"
+				}
+			},
+			"WeaponBackAxeMaceLeft": {
+				"f": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackAxeMaceLeftFSM"
+				},
+				"m": {
+					"flags": 0,
+					"parent_flags": 0,
+					"target": "MOV WeaponBackAxeMaceLeftFSM"
+				}
 			}
 		}
 	},
-	"desc": "Moves equipped two-handed swords, battleaxes, and warhammers to the hip (WeaponBackFSM / WeaponBackAxeMaceFSM) and tucks them closer to the hip to avoid arm clipping.",
+	"desc": "Moves equipped two-handed swords, battleaxes, and warhammers to the hips (right hand -> left hip via WeaponBackFSM / WeaponBackAxeMaceFSM; left hand -> mirrored right hip via WeaponBackLeftFSM / WeaponBackAxeMaceLeftFSM) with arm-clearance CME offsets.",
 	"flags": 0,
 	"version": 2
 }

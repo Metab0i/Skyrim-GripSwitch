@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <iomanip>
 #include <map>
 #include <mutex>
 #include <source_location>
@@ -15,6 +16,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <filesystem>
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "d3d11.lib")
+#include <d3d11.h>
+#include <dxgi.h>
 
 #include <windows.h>
 
@@ -31,6 +38,7 @@ namespace GripSwitchTests
 
 		constexpr RE::FormID kIronWarhammer = 0x00013981;  // kTwoHandAxe (type 6)
 		constexpr RE::FormID kIronGreatsword = 0x0001359D; // kTwoHandSword (type 5)
+		constexpr RE::FormID kIronBattleaxe = 0x00013980;  // kTwoHandAxe (type 6, battleaxe)
 		constexpr RE::FormID kIronDagger = 0x0001397E;     // kOneHandDagger (type 2)
 		constexpr RE::FormID kIronSword = 0x00012EB7;      // kOneHandSword (type 1)
 		constexpr RE::FormID kHuntingBow = 0x00013985;     // kBow
@@ -52,6 +60,7 @@ namespace GripSwitchTests
 			bool                     failFast{ false };
 			std::string              resultsPath{ "Data/SKSE/Plugins/GripSwitchTests.results.json" };
 			bool                     exitAfter{ true };
+			std::string              screenshotsDir;
 		};
 
 		RunConfig             g_cfg;
@@ -163,6 +172,8 @@ namespace GripSwitchTests
 					g_cfg.tests = SplitCsv(val);
 				} else if (key == "fail_fast") {
 					g_cfg.failFast = (val == "1" || val == "true");
+				} else if (key == "screenshots_dir") {
+					g_cfg.screenshotsDir = val;
 				}
 			}
 			return g_cfg.enabled;
@@ -187,6 +198,270 @@ namespace GripSwitchTests
 				}
 			});
 			return fut.get();
+		}
+		HWND FindSkyrimWindow()
+		{
+			struct FindCtx { DWORD pid; HWND best; LONG bestArea; };
+			FindCtx ctx{ ::GetCurrentProcessId(), nullptr, 0 };
+			::EnumWindows([](HWND a_hwnd, LPARAM a_lp) -> BOOL {
+				auto* c = reinterpret_cast<FindCtx*>(a_lp);
+				DWORD pid = 0;
+				::GetWindowThreadProcessId(a_hwnd, &pid);
+				if (pid != c->pid || !::IsWindowVisible(a_hwnd)) {
+					return TRUE;
+				}
+				RECT rc{};
+				if (::GetClientRect(a_hwnd, &rc)) {
+					const LONG w = rc.right - rc.left;
+					const LONG h = rc.bottom - rc.top;
+					if (w >= 320 && h >= 200 && (w * h) > c->bestArea) {
+						c->best = a_hwnd;
+						c->bestArea = w * h;
+					}
+				}
+				return TRUE;
+			}, reinterpret_cast<LPARAM>(&ctx));
+			return ctx.best;
+		}
+
+		bool SaveD3D11BackbufferBmp(const std::string& a_path)
+		{
+			auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+			if (!renderer) return false;
+			const auto& rt = renderer->GetRuntimeData();
+			auto* device = reinterpret_cast<ID3D11Device*>(rt.forwarder);
+			auto* context = reinterpret_cast<ID3D11DeviceContext*>(rt.context);
+			auto* swapChain = reinterpret_cast<IDXGISwapChain*>(rt.renderWindows[0].swapChain);
+			if (!device || !context || !swapChain) return false;
+
+			ID3D11Texture2D* backBuf = nullptr;
+			if (FAILED(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&backBuf))) || !backBuf) {
+				return false;
+			}
+
+			D3D11_TEXTURE2D_DESC desc{};
+			backBuf->GetDesc(&desc);
+			D3D11_TEXTURE2D_DESC stagingDesc = desc;
+			stagingDesc.Usage = D3D11_USAGE_STAGING;
+			stagingDesc.BindFlags = 0;
+			stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			stagingDesc.MiscFlags = 0;
+			stagingDesc.SampleDesc.Count = 1;
+			stagingDesc.SampleDesc.Quality = 0;
+
+			ID3D11Texture2D* staging = nullptr;
+			HRESULT hr = device->CreateTexture2D(&stagingDesc, nullptr, &staging);
+			if (FAILED(hr) || !staging) {
+				backBuf->Release();
+				return false;
+			}
+
+			renderer->Lock();
+			context->CopyResource(staging, backBuf);
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			hr = context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
+			bool saved = false;
+			if (SUCCEEDED(hr) && mapped.pData) {
+				const int w = static_cast<int>(desc.Width);
+				const int h = static_cast<int>(desc.Height);
+				const DWORD stride = ((static_cast<DWORD>(w) * 3u + 3u) & ~3u);
+				const DWORD imgSize = stride * static_cast<DWORD>(h);
+				std::vector<std::uint8_t> bgr(imgSize, 0);
+				const bool isBgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+				                     desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB);
+				const auto* srcBase = static_cast<const std::uint8_t*>(mapped.pData);
+				for (int y = 0; y < h; ++y) {
+					const auto* srcRow = srcBase + static_cast<std::size_t>(h - 1 - y) * mapped.RowPitch;
+					auto* dstRow = bgr.data() + static_cast<std::size_t>(y) * stride;
+					if (isBgra) {
+						for (int x = 0; x < w; ++x) {
+							dstRow[x * 3 + 0] = srcRow[x * 4 + 0];
+							dstRow[x * 3 + 1] = srcRow[x * 4 + 1];
+							dstRow[x * 3 + 2] = srcRow[x * 4 + 2];
+						}
+					} else {
+						for (int x = 0; x < w; ++x) {
+							dstRow[x * 3 + 0] = srcRow[x * 4 + 2];
+							dstRow[x * 3 + 1] = srcRow[x * 4 + 1];
+							dstRow[x * 3 + 2] = srcRow[x * 4 + 0];
+						}
+					}
+				}
+				context->Unmap(staging, 0);
+				renderer->Unlock();
+
+				std::error_code ec;
+				std::filesystem::create_directories(std::filesystem::path(a_path).parent_path(), ec);
+				std::ofstream f(a_path, std::ios::binary | std::ios::trunc);
+				if (f.is_open()) {
+					BITMAPFILEHEADER bfh{};
+					bfh.bfType = 0x4D42;
+					bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+					bfh.bfSize = bfh.bfOffBits + imgSize;
+					BITMAPINFOHEADER bih{};
+					bih.biSize = sizeof(BITMAPINFOHEADER);
+					bih.biWidth = w;
+					bih.biHeight = h;
+					bih.biPlanes = 1;
+					bih.biBitCount = 24;
+					bih.biCompression = BI_RGB;
+					bih.biSizeImage = imgSize;
+					f.write(reinterpret_cast<const char*>(&bfh), sizeof(bfh));
+					f.write(reinterpret_cast<const char*>(&bih), sizeof(bih));
+					f.write(reinterpret_cast<const char*>(bgr.data()), imgSize);
+					saved = f.good();
+				}
+			} else {
+				renderer->Unlock();
+			}
+
+			staging->Release();
+			backBuf->Release();
+			return saved;
+		}
+
+		bool SaveWindowBmp(HWND a_hwnd, const std::string& a_path)
+		{
+			if (SaveD3D11BackbufferBmp(a_path)) {
+				return true;
+			}
+			if (!a_hwnd) return false;
+			RECT rc{};
+			if (!::GetClientRect(a_hwnd, &rc)) return false;
+			const int w = rc.right - rc.left;
+			const int h = rc.bottom - rc.top;
+			if (w <= 0 || h <= 0) return false;
+
+			HDC screenDC = ::GetDC(nullptr);
+			HDC memDC = ::CreateCompatibleDC(screenDC);
+			BITMAPINFO bmi{};
+			bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+			bmi.bmiHeader.biWidth = w;
+			bmi.bmiHeader.biHeight = h;
+			bmi.bmiHeader.biPlanes = 1;
+			bmi.bmiHeader.biBitCount = 24;
+			bmi.bmiHeader.biCompression = BI_RGB;
+
+			void* bits = nullptr;
+			HBITMAP hbm = ::CreateDIBSection(memDC, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+			if (!hbm || !bits) {
+				if (hbm) ::DeleteObject(hbm);
+				::DeleteDC(memDC);
+				::ReleaseDC(nullptr, screenDC);
+				return false;
+			}
+			HGDIOBJ oldObj = ::SelectObject(memDC, hbm);
+
+			const DWORD stride = ((static_cast<DWORD>(w) * 3u + 3u) & ~3u);
+			const DWORD imgSize = stride * static_cast<DWORD>(h);
+
+			// PW_CLIENTONLY (0x1) | PW_RENDERFULLCONTENT (0x2) captures D3D11 DWM content reliably
+			BOOL ok = ::PrintWindow(a_hwnd, memDC, 0x00000001u | 0x00000002u);
+			bool nonBlack = false;
+			if (ok) {
+				const auto* px = static_cast<const std::uint8_t*>(bits);
+				for (DWORD i = 0; i < imgSize; i += 97) {
+					if (px[i] != 0) { nonBlack = true; break; }
+				}
+			}
+			if (!ok || !nonBlack) {
+				POINT pt{ 0, 0 };
+				::ClientToScreen(a_hwnd, &pt);
+				ok = ::BitBlt(memDC, 0, 0, w, h, screenDC, pt.x, pt.y, SRCCOPY);
+			}
+
+			bool saved = false;
+			if (ok) {
+				std::error_code ec;
+				std::filesystem::create_directories(std::filesystem::path(a_path).parent_path(), ec);
+				std::ofstream f(a_path, std::ios::binary | std::ios::trunc);
+				if (f.is_open()) {
+					BITMAPFILEHEADER bfh{};
+					bfh.bfType = 0x4D42; // "BM"
+					bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+					bfh.bfSize = bfh.bfOffBits + imgSize;
+					bmi.bmiHeader.biSizeImage = imgSize;
+					f.write(reinterpret_cast<const char*>(&bfh), sizeof(bfh));
+					f.write(reinterpret_cast<const char*>(&bmi.bmiHeader), sizeof(bmi.bmiHeader));
+					f.write(static_cast<const char*>(bits), imgSize);
+					saved = f.good();
+				}
+			}
+
+			::SelectObject(memDC, oldObj);
+			::DeleteObject(hbm);
+			::DeleteDC(memDC);
+			::ReleaseDC(nullptr, screenDC);
+			return saved;
+		}
+
+		void SetOrbitCamera(float a_yawRad, float a_pitchRad, float a_zoom)
+		{
+			RunOnGameThread([=] {
+				if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+					p->SetAngle({ 0.0f, 0.0f, 0.0f });
+				}
+				if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+					cam->ForceThirdPerson();
+					if (cam->currentState && cam->currentState->id == RE::CameraState::kThirdPerson) {
+						auto* tps = static_cast<RE::ThirdPersonState*>(cam->currentState.get());
+						tps->toggleAnimCam = true;
+						tps->freeRotationEnabled = true;
+						tps->freeRotation = { a_yawRad, a_pitchRad };
+						tps->targetZoomOffset = a_zoom;
+						tps->currentZoomOffset = a_zoom;
+						tps->posOffsetExpected = { 0.0f, 0.0f, 0.0f };
+						tps->posOffsetActual = { 0.0f, 0.0f, 0.0f };
+					}
+				}
+			});
+		}
+
+		void ResetOrbitCamera()
+		{
+			RunOnGameThread([] {
+				if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+					if (cam->currentState && cam->currentState->id == RE::CameraState::kThirdPerson) {
+						auto* tps = static_cast<RE::ThirdPersonState*>(cam->currentState.get());
+						tps->toggleAnimCam = false;
+						tps->freeRotationEnabled = false;
+						tps->freeRotation = { 0.0f, 0.0f };
+					}
+				}
+			});
+		}
+
+		void CaptureCaseViews(const std::string& a_caseLabel)
+		{
+			if (g_cfg.screenshotsDir.empty()) return;
+			bool is1P = false;
+			RunOnGameThread([&is1P] {
+				if (auto* cam = RE::PlayerCamera::GetSingleton()) {
+					is1P = cam->IsInFirstPerson();
+				}
+			});
+			if (is1P) return;
+			HWND hwnd = FindSkyrimWindow();
+			if (!hwnd) {
+				SKSE::log::warn("CaptureCaseViews[{}]: Skyrim window not found", a_caseLabel);
+				return;
+			}
+			// 0.0 = straight behind, +1.65 = right side / 3-4, -1.65 = left side / 3-4
+			struct ViewSpec { const char* suffix; float yaw; float pitch; float zoom; };
+			static constexpr ViewSpec kViews[] = {
+				{ "back",   0.00f, 0.08f, 0.32f },
+				{ "rside",  1.65f, 0.08f, 0.32f },
+				{ "lside", -1.65f, 0.08f, 0.32f },
+			};
+			for (const auto& v : kViews) {
+				SetOrbitCamera(v.yaw, v.pitch, v.zoom);
+				std::this_thread::sleep_for(std::chrono::milliseconds(160));
+				const std::string outPath = g_cfg.screenshotsDir + "/" + a_caseLabel + "_" + v.suffix + ".bmp";
+				if (!SaveWindowBmp(hwnd, outPath)) {
+					SKSE::log::warn("CaptureCaseViews[{}]: failed saving {}", a_caseLabel, outPath);
+				}
+			}
+			ResetOrbitCamera();
 		}
 
 		// Where the suite spends its waiting time, by source line (written to results.json).
@@ -715,7 +990,7 @@ namespace GripSwitchTests
 					return;
 				}
 				const RE::FormID items[] = {
-					kIronWarhammer, kIronGreatsword, kIronDagger, kIronSword, kHuntingBow, kIronShield, kTorch
+					kIronWarhammer, kIronBattleaxe, kIronGreatsword, kIronDagger, kIronSword, kHuntingBow, kIronShield, kTorch
 				};
 				auto inv = player->GetInventory();
 				for (auto id : items) {
@@ -1526,6 +1801,14 @@ namespace GripSwitchTests
 						break;
 					}
 				}
+				if (sheatheRt < 0) {
+					for (std::size_t i = markSheathe; i < sheatheEvs.size(); ++i) {
+						if (sheatheEvs[i].tag == "WeaponSheathe") {
+							sheatheRt = sheatheEvs[i].rt;
+							break;
+						}
+					}
+				}
 				auto stSheathed = CaptureState();
 				if (a_expect1H && (a_sheathOnHip || stSheathed.modState.iedDrawAnimActive)) {
 					Check(sheatheRt == 1 || sheatheRt == 2 || sheatheRt == 3 || sheatheRt == 4,
@@ -1815,7 +2098,7 @@ namespace GripSwitchTests
 			} });
 
 			suite.push_back({ "04_manual_warhammer_back", [](TestContext& t) {
-				SetSettings(true, false, false);
+				SetSettings(true, false, false, true, false);
 				EquipItem(kIronWarhammer, kBothHandsSlot);
 				SettleMs(250);
 				DrawAndWait(true);
@@ -4689,7 +4972,7 @@ namespace GripSwitchTests
 				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
 				DrawAndWait(true);
 				ToggleGrip();
-				SettleMs(300);
+				SettleMs(900);
 				t.CheckSheatheAndUnsheathe("standalone_fallback", true, false, false);
 				SetSettings(true, true, false, true, true);
 			} });
@@ -4757,6 +5040,16 @@ namespace GripSwitchTests
 					"expected left warhammer returned to left back node on live back toggle");
 				t.Check(stBack2.bones3P.weaponSword == 0 && stBack2.bones3P.weaponMaceLeft == 0,
 					"expected hip nodes empty after live back toggle");
+
+				// Enabling IED from standalone hip releases GripSwitch's attachments.
+				ToggleSheathOnHipLive(true);
+				SettleMs(300);
+				SetSettings(true, true, true, true, true);
+				SettleMs(300);
+				const auto stHandoff = CaptureState();
+				t.Check(stHandoff.bones3P.weaponBack >= 1 &&
+					(stHandoff.bones3P.weaponBackAxeMaceLeft >= 1 || stHandoff.bones3P.weaponBackLeft >= 1),
+					"expected both equipped weapons returned to IED carriers on integration handoff");
 			} });
 
 			// 43. Initial unsheathe vs subsequent unsheathe (no mid-draw stutter / no 2H clip bleed)
@@ -4865,6 +5158,1415 @@ namespace GripSwitchTests
 
 				SetItemFavorite(kIronGreatsword, false);
 				SetItemFavorite(kIronWarhammer, false);
+			} });
+
+			// -------------------------------------------------------------------------
+			// 45-48: Comprehensive IED + GripSwitch position, node & draw-anim verification
+			// -------------------------------------------------------------------------
+			struct WeaponNodeEntry
+			{
+				std::string node;
+				std::string parent;
+				std::string mesh;
+				float wx{ 0.f }, wy{ 0.f }, wz{ 0.f };
+				float lx{ 0.f }, ly{ 0.f }, lz{ 0.f };
+				float distPelvis{ 0.f };
+				float distSpine{ 0.f };
+			};
+			struct IedSceneSnapshot
+			{
+				bool hipPresetActive{ false };
+				std::string weaponBackParent;
+				std::vector<WeaponNodeEntry> entries;
+			};
+
+			auto InspectIedScene = []() -> IedSceneSnapshot {
+				IedSceneSnapshot snap;
+				RunOnGameThread([&snap] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* root = player ? player->Get3D(false) : nullptr;
+					if (!root) return;
+
+					auto* pelvis = root->GetObjectByName("NPC Pelvis [Pelv]");
+					auto* spine2 = root->GetObjectByName("NPC Spine2 [Spn2]");
+					const RE::NiPoint3 pelvisPos = pelvis ? pelvis->world.translate : root->world.translate;
+					const RE::NiPoint3 spinePos = spine2 ? spine2->world.translate : pelvisPos;
+					const RE::NiMatrix3 pelvisRot = pelvis ? pelvis->world.rotate : root->world.rotate;
+
+					if (auto* wb = root->GetObjectByName("WeaponBack")) {
+						if (wb->parent && wb->parent->name.c_str()) {
+							snap.weaponBackParent = wb->parent->name.c_str();
+							snap.hipPresetActive = (snap.weaponBackParent.find("FSM") != std::string::npos);
+						}
+					}
+
+					static constexpr const char* kNodes[] = {
+						"WeaponBack", "OBJECT R WeaponBack",
+						"WeaponBackAxeMace", "OBJECT R WeaponBackAxeMace",
+						"WeaponBackLeft", "OBJECT R WeaponBackLeft",
+						"WeaponBackAxeMaceLeft", "OBJECT R WeaponBackAxeMaceLeft",
+						"WeaponSword", "OBJECT R WeaponSword",
+						"WeaponSwordLeft", "OBJECT R WeaponSwordLeft",
+						"WeaponAxe", "OBJECT R WeaponAxe",
+						"WeaponAxeLeft", "OBJECT R WeaponAxeLeft",
+						"WeaponMace", "OBJECT R WeaponMace",
+						"WeaponMaceLeft", "OBJECT R WeaponMaceLeft",
+						"Weapon", "SHIELD"
+					};
+
+					for (const char* nName : kNodes) {
+						auto* obj = root->GetObjectByName(nName);
+						auto* node = obj ? obj->AsNode() : nullptr;
+						if (!node) continue;
+						std::string pName = (node->parent && node->parent->name.c_str()) ? node->parent->name.c_str() : "";
+						for (auto& ch : node->GetChildren()) {
+							if (!ch || ch->GetAppCulled()) continue;
+							const char* chName = ch->name.c_str();
+							if (chName && std::strcmp(chName, "Scb") == 0) continue;
+							WeaponNodeEntry e;
+							e.node = nName;
+							e.parent = pName;
+							e.mesh = ch->name.c_str() ? ch->name.c_str() : "<unnamed>";
+							e.wx = ch->world.translate.x;
+							e.wy = ch->world.translate.y;
+							e.wz = ch->world.translate.z;
+							const RE::NiPoint3 dp = ch->world.translate - pelvisPos;
+							// Project delta into pelvis-local axes (transpose of pelvisRot)
+							e.lx = pelvisRot.entry[0][0] * dp.x + pelvisRot.entry[1][0] * dp.y + pelvisRot.entry[2][0] * dp.z;
+							e.ly = pelvisRot.entry[0][1] * dp.x + pelvisRot.entry[1][1] * dp.y + pelvisRot.entry[2][1] * dp.z;
+							e.lz = pelvisRot.entry[0][2] * dp.x + pelvisRot.entry[1][2] * dp.y + pelvisRot.entry[2][2] * dp.z;
+							e.distPelvis = dp.Length();
+							e.distSpine = (ch->world.translate - spinePos).Length();
+							snap.entries.push_back(std::move(e));
+						}
+					}
+				});
+				return snap;
+			};
+
+			auto FormatScene = [](const IedSceneSnapshot& snap) -> std::string {
+				std::ostringstream os;
+				os << "[preset=" << (snap.hipPresetActive ? "HIPS" : "BACK")
+				   << " wbParent=" << snap.weaponBackParent << " count=" << snap.entries.size() << "]";
+				for (const auto& e : snap.entries) {
+					os << " {" << e.node << "<-" << e.parent << " mesh=\"" << e.mesh
+					   << "\" pelv=(" << std::fixed << std::setprecision(1)
+					   << e.lx << "," << e.ly << "," << e.lz
+					   << ") dP=" << e.distPelvis << " dS=" << e.distSpine << "}";
+				}
+				return os.str();
+			};
+
+			auto CountAt = [](const IedSceneSnapshot& snap, std::initializer_list<const char*> names) -> int {
+				int n = 0;
+				for (const auto& e : snap.entries) {
+					for (const char* name : names) {
+						if (e.node == name) { ++n; break; }
+					}
+				}
+				return n;
+			};
+
+			auto MaxDistAt = [](const IedSceneSnapshot& snap, std::initializer_list<const char*> names, bool spine) -> float {
+				float m = 0.f;
+				for (const auto& e : snap.entries) {
+					for (const char* name : names) {
+						if (e.node == name) {
+							m = std::max(m, spine ? e.distSpine : e.distPelvis);
+							break;
+						}
+					}
+				}
+				return m;
+			};
+			auto CheckNoSheathOverlap = [&](TestContext& t, const std::string& label, const IedSceneSnapshot& snap) {
+				const auto dump = FormatScene(snap);
+				std::vector<const WeaponNodeEntry*> sheathed;
+				for (const auto& e : snap.entries) {
+					if (e.node == "Weapon" || e.node == "SHIELD") continue;
+					sheathed.push_back(&e);
+				}
+				for (std::size_t i = 0; i < sheathed.size(); ++i) {
+					for (std::size_t j = i + 1; j < sheathed.size(); ++j) {
+						const auto* a = sheathed[i];
+						const auto* b = sheathed[j];
+						const float dx = a->wx - b->wx;
+						const float dy = a->wy - b->wy;
+						const float dz = a->wz - b->wz;
+						const float sep = std::sqrt(dx * dx + dy * dy + dz * dz);
+						t.Check(a->node != b->node,
+							label + ": visual merge - two weapons on same node " + a->node +
+							" (" + a->mesh + " & " + b->mesh + "); " + dump);
+						t.Check(sep >= 4.5f,
+							label + ": visual overlap - weapons only " + std::to_string(sep) +
+							"u apart (" + a->node + " & " + b->node + "); " + dump);
+					}
+				}
+			};
+
+			auto RefreshIedFavorites = [&]() {
+				EquipItemAndWait(kIronDagger, kRightHandSlot);
+				ResetPlayerClean();
+				SetSettings(true, true, false, true, true);
+				SleepMs(700);
+			};
+
+			auto ClearAllTestFavs = [&]() {
+				for (RE::FormID id : { kIronGreatsword, kIronWarhammer, kIronBattleaxe, kIronSword, kIronDagger, kIronShield }) {
+					SetItemFavorite(id, false);
+				}
+			};
+
+			auto EnsureExtraTestItems = []() {
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					if (!player) return;
+					for (RE::FormID id : { kIronGreatsword, kIronWarhammer, kIronBattleaxe, kIronSword, kIronShield }) {
+						if (auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(id)) {
+							const auto counts = player->GetInventoryCounts([obj](RE::TESBoundObject& a_o) { return &a_o == obj; });
+							const int have = counts.contains(obj) ? counts.at(obj) : 0;
+							if (have == 0) {
+								player->AddObjectToContainer(obj, nullptr, 1, nullptr);
+							} else if (have > 1) {
+								player->RemoveItem(obj, have - 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+							}
+						}
+					}
+				});
+				SleepMs(150);
+			};
+
+			auto VerifyCleanDrawAndSheathe = [&](TestContext& t, const std::string& label,
+			                                     bool expectRightHand, bool expectLeftHand, bool expect1HGrip) {
+				const auto mark = EventMark();
+				const auto t0 = NowMs();
+				RunOnGameThread([] {
+					if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+						p->DrawWeaponMagicHands(true);
+					}
+				});
+
+				bool sawEquipClip = false;
+				std::int64_t firstEquipClipMs = -1;
+				std::int64_t drawnMs = -1;
+				std::vector<std::string> equipClips;
+				std::vector<std::string> sampleTimeline;
+
+				for (int step = 0; step < 85; ++step) { // up to ~3.4s at 40ms
+					SleepMs(40);
+					auto st = CaptureState();
+					const auto dt = NowMs() - t0;
+					for (const auto& c : st.graph3P.clips) {
+						std::string low = c;
+						std::transform(low.begin(), low.end(), low.begin(),
+							[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+						if (low.find("equip") != std::string::npos) {
+							if (!sawEquipClip) {
+								sawEquipClip = true;
+								firstEquipClipMs = dt;
+							}
+							if (std::find(equipClips.begin(), equipClips.end(), c) == equipClips.end()) {
+								equipClips.push_back(c);
+							}
+						}
+					}
+					if (step < 25 || (step % 5 == 0)) {
+						std::string cs;
+						for (std::size_t i = 0; i < std::min<std::size_t>(st.graph3P.clips.size(), 3); ++i) {
+							if (i) cs += ",";
+							cs += st.graph3P.clips[i];
+						}
+						sampleTimeline.push_back("t=" + std::to_string(dt) + " ws=" + std::to_string(st.weaponState) +
+							" m=" + std::to_string(st.graph3P.mode) + " rt=" + std::to_string(st.graph3P.rt) +
+							" hR=" + std::to_string(st.bones3P.weaponHand) + " hL=" + std::to_string(st.bones3P.shield) +
+							" [" + cs + "]");
+					}
+					if (st.weaponState == 3) { // kDrawn
+						drawnMs = dt;
+						break;
+					}
+				}
+
+				// H2H_Equip (left-hand-only 2H) sets ws=3 early (~50ms) while still playing; wait for equip clip to finish before sheathing
+				if (drawnMs >= 0 && drawnMs < 400) {
+					for (int w = 0; w < 25; ++w) {
+						SleepMs(50);
+						auto stW = CaptureState();
+						if (!ClipsContainAny(stW.graph3P.clips, { "equip" })) break;
+					}
+				}
+				SettleMs(250);
+				auto stDrawn = CaptureState();
+				int beginDrawCount = 0;
+				int weaponDrawCount = 0;
+				int equipOutCount = 0;
+				{
+					std::lock_guard lock(g_eventMutex);
+					for (std::size_t i = mark; i < g_events.size(); ++i) {
+						if (g_events[i].tag == "BeginWeaponDraw") ++beginDrawCount;
+						else if (g_events[i].tag == "WeaponDraw") ++weaponDrawCount;
+						else if (g_events[i].tag == "WeapEquip_Out") ++equipOutCount;
+					}
+				}
+
+				std::string eqList;
+				for (std::size_t i = 0; i < equipClips.size(); ++i) {
+					if (i) eqList += ",";
+					eqList += equipClips[i];
+				}
+				std::string traceSummary;
+				for (std::size_t i = 0; i < std::min<std::size_t>(sampleTimeline.size(), 8); ++i) {
+					if (i) traceSummary += " | ";
+					traceSummary += sampleTimeline[i];
+				}
+				SKSE::log::info("DRAW_TRACE [{}]: drawnMs={} firstEquipMs={} begin={} wdraw={} eqOut={} equipClips=[{}] mode={} rt={} lt={} hR={} hL={} | {}",
+					label, drawnMs, firstEquipClipMs, beginDrawCount, weaponDrawCount, equipOutCount,
+					eqList, stDrawn.graph3P.mode, stDrawn.graph3P.rt, stDrawn.graph3P.lt,
+					stDrawn.bones3P.weaponHand, stDrawn.bones3P.shield, traceSummary);
+
+				t.Check(drawnMs >= 0, label + ": draw failed to reach kDrawn (" + traceSummary + ")");
+				t.Check(sawEquipClip, label + ": NO equip animation clip played during draw (standing frozen bug) (" + traceSummary + ")");
+				t.Check(firstEquipClipMs >= 0 && firstEquipClipMs <= 600,
+					label + ": draw stalled before equip clip started (firstEquipMs=" + std::to_string(firstEquipClipMs) + ") (" + traceSummary + ")");
+				t.Check(drawnMs >= 0 && drawnMs <= 2400,
+					label + ": draw took too long (drawnMs=" + std::to_string(drawnMs) + ") (" + traceSummary + ")");
+				const int maxBeginDraws = (expectRightHand && expectLeftHand) ? 2 : 1;
+				t.Check(beginDrawCount >= 1 && beginDrawCount <= maxBeginDraws,
+					label + ": expected 1.." + std::to_string(maxBeginDraws) + " BeginWeaponDraw, got " + std::to_string(beginDrawCount));
+				if (expectRightHand) {
+					t.Check(stDrawn.bones3P.weaponHand >= 1,
+						label + ": right weapon missing from WEAPON hand bone after draw");
+				}
+				if (expectLeftHand) {
+					t.Check(stDrawn.bones3P.shield >= 1,
+						label + ": left weapon missing from SHIELD hand bone after draw");
+				}
+				if (expect1HGrip) {
+					t.Check(stDrawn.graph3P.mode == 1,
+						label + ": expected iGripSwitchMode==1 after draw, got " + std::to_string(stDrawn.graph3P.mode));
+				} else {
+					t.Check(stDrawn.graph3P.mode == 0,
+						label + ": expected iGripSwitchMode==0 (2H grip) after draw, got " + std::to_string(stDrawn.graph3P.mode));
+				}
+				if (expectRightHand) {
+					t.CheckCanSwing(label + " swing", expect1HGrip);
+				}
+
+				// Now sheathe and verify clean return
+				DrawAndWait(false);
+				SettleMs(400);
+				auto stSheathed = CaptureState();
+				t.Check(stSheathed.weaponState == 0, label + ": failed to return to kSheathed");
+				t.Check(stSheathed.bones3P.weaponHand == 0 && stSheathed.bones3P.shield == 0,
+					label + ": hand bones not empty after sheathe");
+			};
+
+			auto NormalizeSingleCopies = []() {
+				RunOnGameThread([] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					if (!player) return;
+					for (RE::FormID id : { kIronGreatsword, kIronWarhammer, kIronBattleaxe }) {
+						if (auto* obj = RE::TESForm::LookupByID<RE::TESBoundObject>(id)) {
+							auto counts = player->GetInventoryCounts([obj](RE::TESBoundObject& it) { return &it == obj; });
+							const int have = counts.contains(obj) ? counts[obj] : 0;
+							if (have == 0) {
+								player->AddObjectToContainer(obj, nullptr, 1, nullptr);
+							} else if (have > 1) {
+								player->RemoveItem(obj, have - 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+							}
+						}
+					}
+				});
+				SleepMs(150);
+			};
+
+			// 45. IED favorited/displayed 2H permutations (unequipped) + screenshots
+			suite.push_back({ "45_ied_display_favorited_2h", [=](TestContext& t) {
+				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll")) {
+					SKSE::log::info("45_ied_display_favorited_2h: skipped (IED not loaded)");
+					return;
+				}
+				EnsureExtraTestItems();
+				ClearAllTestFavs();
+
+				struct FavCase {
+					const char* label;
+					std::vector<RE::FormID> favs;
+					int expectCount;
+				};
+				const std::vector<FavCase> cases = {
+					{ "45a_fav_gs_only",     { kIronGreatsword },                1 },
+					{ "45b_fav_ba_only",     { kIronBattleaxe },                 1 },
+					{ "45c_fav_wh_only",     { kIronWarhammer },                 1 },
+					{ "45d_fav_gs_wh",       { kIronGreatsword, kIronWarhammer }, 2 },
+					{ "45e_fav_gs_ba",       { kIronGreatsword, kIronBattleaxe }, 2 },
+					{ "45f_fav_gs_1hsword",  { kIronGreatsword, kIronSword },    2 },
+					{ "45g_fav_ba_1hsword",  { kIronBattleaxe, kIronSword },     2 },
+				};
+
+				for (const auto& c : cases) {
+					ClearAllTestFavs();
+					for (RE::FormID id : c.favs) {
+						SetItemFavorite(id, true);
+					}
+					RefreshIedFavorites();
+					auto s = InspectIedScene();
+					const auto dump = FormatScene(s);
+					SKSE::log::info("NODE_DUMP [{}]: {}", c.label, dump);
+					CaptureCaseViews(c.label);
+					CheckNoSheathOverlap(t, c.label, s);
+
+					if (s.hipPresetActive) {
+						t.Check(CountAt(s, { "OBJECT R WeaponSword", "WeaponSword", "OBJECT R WeaponAxe", "WeaponAxe",
+						                     "OBJECT R WeaponMace", "WeaponMace" }) == 0,
+							std::string(c.label) + " (Hips): unexpected 2H weapon on 1H hip node; " + dump);
+						t.Check(MaxDistAt(s, { "OBJECT R WeaponBack", "OBJECT R WeaponBackLeft", "OBJECT R WeaponBackAxeMaceLeft" }, false) <= 36.f,
+							std::string(c.label) + " (Hips): weapon too far from pelvis; " + dump);
+					} else {
+						t.Check(MaxDistAt(s, { "OBJECT R WeaponBack", "OBJECT R WeaponBackLeft", "OBJECT R WeaponBackAxeMaceLeft" }, true) <= 40.f,
+							std::string(c.label) + " (Back): weapon floating >40u from spine; " + dump);
+					}
+					if (std::string(c.label) == "45d_fav_gs_wh") {
+						t.Check(CountAt(s, { "OBJECT R WeaponBack" }) == 1 &&
+						        CountAt(s, { "OBJECT R WeaponBackAxeMaceLeft", "OBJECT R WeaponBackLeft" }) == 1,
+							std::string("45d_fav_gs_wh (") + (s.hipPresetActive ? "Hips" : "Back") + "): expected GS on WeaponBack + WH on opposite left node; " + dump);
+					} else if (std::string(c.label) == "45e_fav_gs_ba") {
+						t.Check(CountAt(s, { "OBJECT R WeaponBack" }) == 1 &&
+						        CountAt(s, { "OBJECT R WeaponBackAxeMaceLeft", "OBJECT R WeaponBackLeft" }) == 1,
+							std::string("45e_fav_gs_ba (") + (s.hipPresetActive ? "Hips" : "Back") + "): expected GS on WeaponBack + BA on opposite left node; " + dump);
+					}
+				}
+				ClearAllTestFavs();
+			} });
+
+			// 46. Single right-hand 2H equipped (2H grip & 1H grip, alone, with fav 2H, + shield/1H/spell) + screenshots
+			suite.push_back({ "46_ied_equipped_right_2h_with_fav", [=](TestContext& t) {
+				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll")) {
+					SKSE::log::info("46_ied_equipped_right_2h_with_fav: skipped (IED not loaded)");
+					return;
+				}
+				EnsureExtraTestItems();
+				ClearAllTestFavs();
+
+				struct CaseSpec {
+					const char* name;
+					RE::FormID equipId;
+					RE::FormID favId;      // 0 = none
+					bool favEquippedToo;   // realistic player state: both favorited
+					bool runDrawCheck;
+					const char* hipNode;
+					const char* favHipNodes[2];
+				};
+				const CaseSpec cases[] = {
+					{ "46a_R_gs_only",      kIronGreatsword, 0,               true,  false, "WeaponSword", { "", "" } },
+					{ "46b_R_ba_only",      kIronBattleaxe,  0,               true,  false, "WeaponAxe",   { "", "" } },
+					{ "46c_R_wh_only",      kIronWarhammer,  0,               true,  false, "WeaponMace",  { "", "" } },
+					{ "46d_R_gs_fav_wh",    kIronGreatsword, kIronWarhammer,  true,  true,  "WeaponSword", { "OBJECT R WeaponMace", "OBJECT R WeaponMaceLeft" } },
+					{ "46e_R_gs_fav_ba",    kIronGreatsword, kIronBattleaxe,  true,  true,  "WeaponSword", { "OBJECT R WeaponAxe", "OBJECT R WeaponAxeLeft" } },
+					{ "46f_R_wh_fav_gs",    kIronWarhammer,  kIronGreatsword, true,  true,  "WeaponMace",  { "OBJECT R WeaponSword", "OBJECT R WeaponSwordLeft" } },
+					{ "46g_R_ba_fav_gs",    kIronBattleaxe,  kIronGreatsword, true,  true,  "WeaponAxe",   { "OBJECT R WeaponSword", "OBJECT R WeaponSwordLeft" } },
+				};
+
+				for (const auto& c : cases) {
+					ClearAllTestFavs();
+					ResetPlayerClean();
+					SetSettings(true, true, false, true, true);
+					if (c.favEquippedToo) SetItemFavorite(c.equipId, true);
+					if (c.favId) SetItemFavorite(c.favId, true);
+					EquipItemAndWait(c.equipId, kBothHandsSlot);
+					SleepMs(650);
+
+					auto s2h = InspectIedScene();
+					const auto dump2h = FormatScene(s2h);
+					SKSE::log::info("NODE_DUMP [{}_2hgrip]: {}", c.name, dump2h);
+					CaptureCaseViews(std::string(c.name) + "_2hgrip");
+					CheckNoSheathOverlap(t, std::string(c.name) + "_2hgrip", s2h);
+
+					t.Check(CountAt(s2h, { "WeaponBack" }) == 1,
+						std::string(c.name) + (s2h.hipPresetActive ? " (Hips 2H)" : " (Back 2H)") + ": expected equipped weapon on WeaponBack; " + dump2h);
+					if (s2h.hipPresetActive) {
+						t.Check(MaxDistAt(s2h, { "WeaponBack", "OBJECT R WeaponBack", "OBJECT R WeaponBackLeft", "OBJECT R WeaponBackAxeMaceLeft" }, false) <= 36.f,
+							std::string(c.name) + " (Hips 2H): weapon too far from pelvis; " + dump2h);
+					}
+					if (c.favId) {
+						t.Check(CountAt(s2h, { "OBJECT R WeaponBackLeft", "OBJECT R WeaponBackAxeMaceLeft" }) == 1,
+							std::string(c.name) + (s2h.hipPresetActive ? " (Hips 2H)" : " (Back 2H)") + ": expected favorited weapon shifted to opposite side; " + dump2h);
+					}
+
+					if (c.runDrawCheck) {
+						VerifyCleanDrawAndSheathe(t, std::string(c.name) + "_2H", true, false, false);
+					}
+
+					// Switch to 1H grip (draw -> toggle -> sheathe)
+					DrawAndWait(true);
+					ToggleGrip();
+					SettleMs(400);
+					if (c.runDrawCheck && std::string(c.name) == "46d_R_gs_fav_wh") {
+						CaptureCaseViews(std::string(c.name) + "_1h_drawn");
+					}
+					DrawAndWait(false);
+					SettleMs(550);
+
+					auto s1h = InspectIedScene();
+					const auto dump1h = FormatScene(s1h);
+					SKSE::log::info("NODE_DUMP [{}_1hgrip]: {}", c.name, dump1h);
+					CaptureCaseViews(std::string(c.name) + "_1hgrip");
+					CheckNoSheathOverlap(t, std::string(c.name) + "_1hgrip", s1h);
+					t.Check(CountAt(s1h, { "WeaponBack" }) == 1,
+						std::string(c.name) + (s1h.hipPresetActive ? " (Hips 1H)" : " (Back 1H)") + ": expected equipped 1H-grip weapon on WeaponBack; " + dump1h);
+					if (s1h.hipPresetActive) {
+						t.Check(MaxDistAt(s1h, { "WeaponBack", "OBJECT R WeaponBack", "OBJECT R WeaponBackLeft", "OBJECT R WeaponBackAxeMaceLeft" }, false) <= 36.f,
+							std::string(c.name) + " (Hips 1H): weapon too far from pelvis; " + dump1h);
+					}
+					if (c.favId) {
+						t.Check(CountAt(s1h, { "OBJECT R WeaponBackLeft", "OBJECT R WeaponBackAxeMaceLeft" }) == 1,
+							std::string(c.name) + (s1h.hipPresetActive ? " (Hips 1H)" : " (Back 1H)") + ": expected favorited weapon shifted to opposite side; " + dump1h);
+					}
+					if (c.runDrawCheck) {
+						VerifyCleanDrawAndSheathe(t, std::string(c.name) + "_1H", true, false, true);
+					}
+				}
+
+				// Mixed off-hand combinations with 1H-gripped 2H Greatsword + favorited Warhammer
+				struct MixedCase {
+					const char* label;
+					RE::FormID offhandId;
+					bool isArmor;
+					bool isSpell;
+				};
+				const MixedCase mixed[] = {
+					{ "46h_Rgs1h_Lshield_fav_wh",  kIronShield,  true,  false },
+					{ "46i_Rgs1h_L1hsword_fav_wh", kIronSword,   false, false },
+					{ "46j_Rgs1h_Lspell_fav_wh",   kFlamesSpell, false, true  },
+				};
+				for (const auto& m : mixed) {
+					ClearAllTestFavs();
+					ResetPlayerClean();
+					SetSettings(true, true, false, true, true);
+					SetItemFavorite(kIronGreatsword, true);
+					SetItemFavorite(kIronWarhammer, true);
+					EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+					DrawAndWait(true);
+					ToggleGrip();
+					SettleMs(300);
+					if (m.isSpell) {
+						EquipSpellAndWait(m.offhandId, kLeftHandSlot);
+					} else {
+						EquipItemAndWait(m.offhandId, kLeftHandSlot);
+					}
+					DrawAndWait(false);
+					SleepMs(600);
+					auto sm = InspectIedScene();
+					const auto dumpM = FormatScene(sm);
+					SKSE::log::info("NODE_DUMP [{}]: {}", m.label, dumpM);
+					CaptureCaseViews(m.label);
+					CheckNoSheathOverlap(t, m.label, sm);
+				}
+
+				ClearAllTestFavs();
+			} });
+
+			// 47. Single left-hand 2H equipped (alone, with fav 2H, + R=1H sword) + screenshots
+			suite.push_back({ "47_ied_equipped_left_2h_with_fav", [=](TestContext& t) {
+				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll")) {
+					SKSE::log::info("47_ied_equipped_left_2h_with_fav: skipped (IED not loaded)");
+					return;
+				}
+				EnsureExtraTestItems();
+				ClearAllTestFavs();
+
+				struct LeftCase {
+					const char* name;
+					RE::FormID rightId;    // 0 = empty right hand
+					RE::FormID leftId;
+					RE::FormID favId;      // 0 = none
+					bool runDrawCheck;
+					const char* hipLeftNode;
+					const char* backLeftNode;
+				};
+				const LeftCase cases[] = {
+					{ "47a_L_gs_only",          0,          kIronGreatsword, 0,               false, "WeaponSwordLeft", "WeaponBackLeft" },
+					{ "47b_L_ba_only",          0,          kIronBattleaxe,  0,               false, "WeaponAxeLeft",   "WeaponBackAxeMaceLeft" },
+					{ "47c_L_wh_only",          0,          kIronWarhammer,  0,               false, "WeaponMaceLeft",  "WeaponBackAxeMaceLeft" },
+					{ "47d_L_gs_fav_wh",        0,          kIronGreatsword, kIronWarhammer,  true,  "WeaponSwordLeft", "WeaponBackLeft" },
+					{ "47e_L_gs_fav_ba",        0,          kIronGreatsword, kIronBattleaxe,  true,  "WeaponSwordLeft", "WeaponBackLeft" },
+					{ "47f_L_wh_fav_gs",        0,          kIronWarhammer,  kIronGreatsword, true,  "WeaponMaceLeft",  "WeaponBackAxeMaceLeft" },
+					{ "47g_L_ba_fav_gs",        0,          kIronBattleaxe,  kIronGreatsword, true,  "WeaponAxeLeft",   "WeaponBackAxeMaceLeft" },
+					{ "47h_R1hsword_L_gs_fav",  kIronSword, kIronGreatsword, kIronWarhammer,  false, "WeaponSwordLeft", "WeaponBackLeft" },
+					{ "47i_R1hsword_L_ba_fav",  kIronSword, kIronBattleaxe,  kIronGreatsword, false, "WeaponAxeLeft",   "WeaponBackAxeMaceLeft" },
+				};
+
+				for (const auto& c : cases) {
+					ClearAllTestFavs();
+					ResetPlayerClean();
+					SetSettings(true, true, false, true, true);
+					SetItemFavorite(c.leftId, true);
+					if (c.favId) SetItemFavorite(c.favId, true);
+					if (c.rightId) {
+						EquipItemAndWait(c.rightId, kRightHandSlot);
+						SettleMs(200);
+					}
+					EquipItemAndWait(c.leftId, kLeftHandSlot);
+					SleepMs(650);
+
+					auto s = InspectIedScene();
+					const auto dump = FormatScene(s);
+					SKSE::log::info("NODE_DUMP [{}]: {}", c.name, dump);
+					CaptureCaseViews(c.name);
+					CheckNoSheathOverlap(t, c.name, s);
+
+					t.Check(CountAt(s, { c.backLeftNode }) == 1,
+						std::string(c.name) + (s.hipPresetActive ? " (Hips)" : " (Back)") + ": expected left 2H on " + c.backLeftNode + "; " + dump);
+					if (s.hipPresetActive) {
+						t.Check(MaxDistAt(s, { "WeaponBackLeft", "WeaponBackAxeMaceLeft", "OBJECT R WeaponBack" }, false) <= 36.f,
+							std::string(c.name) + " (Hips): weapon too far from pelvis; " + dump);
+					}
+					if (c.favId) {
+						t.Check(CountAt(s, { "OBJECT R WeaponBack" }) == 1,
+							std::string(c.name) + (s.hipPresetActive ? " (Hips)" : " (Back)") + ": expected favorited 2H on opposite side OBJECT R WeaponBack; " + dump);
+					}
+
+					if (c.runDrawCheck) {
+						VerifyCleanDrawAndSheathe(t, c.name, c.rightId != 0, true, false);
+					}
+				}
+				ClearAllTestFavs();
+			} });
+
+			// 48. Dual-wielded 2H (all R+L pairs + 3rd fav 2H) sheathed & drawn + screenshots
+			suite.push_back({ "48_ied_dual_2h_equipped", [=](TestContext& t) {
+				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll")) {
+					SKSE::log::info("48_ied_dual_2h_equipped: skipped (IED not loaded)");
+					return;
+				}
+				EnsureExtraTestItems();
+				ClearAllTestFavs();
+
+				struct DualCase {
+					const char* label;
+					RE::FormID rightId;
+					RE::FormID leftId;
+					RE::FormID extraFavId;
+					const char* hipR;
+					const char* hipL;
+					const char* backL;
+					bool runDrawCheck;
+					bool shotDrawn;
+				};
+				const DualCase pairs[] = {
+					{ "48a_dual_Rgs_Lwh",         kIronGreatsword, kIronWarhammer,  0,              "WeaponSword", "WeaponMaceLeft",  "WeaponBackAxeMaceLeft", true,  true  },
+					{ "48b_dual_Rgs_Lba",         kIronGreatsword, kIronBattleaxe,  0,              "WeaponSword", "WeaponAxeLeft",   "WeaponBackAxeMaceLeft", true,  false },
+					{ "48c_dual_Rwh_Lgs",         kIronWarhammer,  kIronGreatsword, 0,              "WeaponMace",  "WeaponSwordLeft", "WeaponBackLeft",        true,  true  },
+					{ "48d_dual_Rba_Lgs",         kIronBattleaxe,  kIronGreatsword, 0,              "WeaponAxe",   "WeaponSwordLeft", "WeaponBackLeft",        true,  false },
+					{ "48e_dual_Rba_Lwh",         kIronBattleaxe,  kIronWarhammer,  0,              "WeaponAxe",   "WeaponMaceLeft",  "WeaponBackAxeMaceLeft", false, false },
+					{ "48f_dual_Rwh_Lba",         kIronWarhammer,  kIronBattleaxe,  0,              "WeaponMace",  "WeaponAxeLeft",   "WeaponBackAxeMaceLeft", false, false },
+					{ "48g_dual_Rgs_Lwh_fav_ba",  kIronGreatsword, kIronWarhammer,  kIronBattleaxe, "WeaponSword", "WeaponMaceLeft",  "WeaponBackAxeMaceLeft", false, false },
+				};
+
+				for (const auto& p : pairs) {
+					ClearAllTestFavs();
+					ResetPlayerClean();
+					SetSettings(true, true, false, true, true);
+					SetItemFavorite(p.rightId, true);
+					SetItemFavorite(p.leftId, true);
+					if (p.extraFavId) SetItemFavorite(p.extraFavId, true);
+					EquipItemAndWait(p.rightId, kBothHandsSlot);
+					SettleMs(200);
+					EquipItemAndWait(p.leftId, kLeftHandSlot);
+					SleepMs(650);
+
+					auto s = InspectIedScene();
+					const auto dump = FormatScene(s);
+					SKSE::log::info("NODE_DUMP [{}]: {}", p.label, dump);
+					CaptureCaseViews(p.label);
+					CheckNoSheathOverlap(t, p.label, s);
+
+					t.Check(CountAt(s, { "WeaponBack" }) == 1 && CountAt(s, { p.backL }) == 1,
+						std::string(p.label) + (s.hipPresetActive ? " (Hips)" : " (Back)") + ": expected WeaponBack + " + p.backL + "; " + dump);
+					if (s.hipPresetActive) {
+						t.Check(MaxDistAt(s, { "WeaponBack", "WeaponBackLeft", "WeaponBackAxeMaceLeft" }, false) <= 36.f,
+							std::string(p.label) + " (Hips): weapon too far from pelvis; " + dump);
+					}
+
+					if (p.shotDrawn) {
+						DrawAndWait(true);
+						SettleMs(400);
+						CaptureCaseViews(std::string(p.label) + "_drawn");
+						DrawAndWait(false);
+						SettleMs(400);
+					}
+					if (p.runDrawCheck) {
+						VerifyCleanDrawAndSheathe(t, p.label, true, true, true);
+					}
+				}
+				ClearAllTestFavs();
+			} });
+
+			// 49. Outfit sheath position & draw animation across Naked, Clothed, Light Armor, Heavy Armor
+			suite.push_back({ "49_ied_outfit_sheath_positions", [=](TestContext& t) {
+				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll")) {
+					SKSE::log::info("49_ied_outfit_sheath_positions: skipped (IED not loaded)");
+					return;
+				}
+				EnsureExtraTestItems();
+				ClearAllTestFavs();
+
+				auto FindBodyArmor = [](RE::FormID a_preferred, const char* a_kwName) -> RE::TESObjectARMO* {
+					if (auto* ar = RE::TESForm::LookupByID<RE::TESObjectARMO>(a_preferred)) {
+						if (ar->HasPartOf(RE::BIPED_MODEL::BipedObjectSlot::kBody) && ar->HasKeywordString(a_kwName)) {
+							return ar;
+						}
+					}
+					if (auto* dh = RE::TESDataHandler::GetSingleton()) {
+						for (auto* ar : dh->GetFormArray<RE::TESObjectARMO>()) {
+							if (!ar || !ar->GetPlayable() || ar->IsDynamicForm()) continue;
+							if ((ar->GetFormID() >> 24) != 0) continue; // Skyrim.esm only
+							if (ar->HasPartOf(RE::BIPED_MODEL::BipedObjectSlot::kBody) && ar->HasKeywordString(a_kwName)) {
+								return ar;
+							}
+						}
+					}
+					return nullptr;
+				};
+
+				// Remember original body armor to restore afterward
+				RE::TESObjectARMO* origBodyArmor = nullptr;
+				RE::TESObjectARMO* armorClothing = nullptr;
+				RE::TESObjectARMO* armorLight = nullptr;
+				RE::TESObjectARMO* armorHeavy = nullptr;
+				RunOnGameThread([&] {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					if (player) {
+						origBodyArmor = player->GetWornArmor(RE::BIPED_MODEL::BipedObjectSlot::kBody);
+					}
+					armorClothing = FindBodyArmor(0x000CEE76, "ArmorClothing"); // Fine Clothes
+					armorLight    = FindBodyArmor(0x00013911, "ArmorLight");    // Leather Armor
+					armorHeavy    = FindBodyArmor(0x00012E49, "ArmorHeavy");    // Iron Armor
+				});
+				SKSE::log::info("49_outfits: clothing={:08X} ({}), light={:08X} ({}), heavy={:08X} ({})",
+					armorClothing ? armorClothing->GetFormID() : 0, armorClothing ? armorClothing->GetName() : "none",
+					armorLight ? armorLight->GetFormID() : 0, armorLight ? armorLight->GetName() : "none",
+					armorHeavy ? armorHeavy->GetFormID() : 0, armorHeavy ? armorHeavy->GetName() : "none");
+
+				auto SetBodyArmor = [](RE::TESObjectARMO* a_target) {
+					RunOnGameThread([a_target] {
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						auto* mgr = RE::ActorEquipManager::GetSingleton();
+						if (!player || !mgr) return;
+						if (auto* cur = player->GetWornArmor(RE::BIPED_MODEL::BipedObjectSlot::kBody)) {
+							if (cur != a_target) {
+								mgr->UnequipObject(player, cur, nullptr, 1, nullptr, false, false, false, false, nullptr);
+							}
+						}
+						if (a_target) {
+							const auto counts = player->GetInventoryCounts([a_target](RE::TESBoundObject& a_o) { return &a_o == a_target; });
+							if (!counts.contains(a_target) || counts.at(a_target) == 0) {
+								player->AddObjectToContainer(a_target, nullptr, 1, nullptr);
+							}
+							mgr->EquipObject(player, a_target, nullptr, 1, nullptr, false, false, false, false);
+						}
+					});
+					SleepMs(500);
+				};
+
+				struct OutfitSpec {
+					const char* tag;
+					RE::TESObjectARMO* armor;
+					bool isNaked;
+				};
+				const OutfitSpec outfits[] = {
+					{ "naked",   nullptr,       true  },
+					{ "clothed", armorClothing, false },
+					{ "light",   armorLight,    false },
+					{ "heavy",   armorHeavy,    false },
+				};
+
+				for (const auto& o : outfits) {
+					if (!o.isNaked && !o.armor) {
+						t.Check(false, std::string("49_") + o.tag + ": failed to find vanilla Skyrim.esm armor");
+						continue;
+					}
+					SetBodyArmor(o.armor);
+
+					// 1) Unequipped (favorited GS + WH)
+					ClearAllTestFavs();
+					SetItemFavorite(kIronGreatsword, true);
+					SetItemFavorite(kIronWarhammer, true);
+					RefreshIedFavorites();
+					{
+						const std::string lbl = std::string("49_") + o.tag + "_unequipped_gs_wh";
+						auto s = InspectIedScene();
+						SKSE::log::info("NODE_DUMP [{}]: {}", lbl, FormatScene(s));
+						CaptureCaseViews(lbl);
+						CheckNoSheathOverlap(t, lbl, s);
+					}
+
+					// 2) Single equipped R=Greatsword (2H grip) + Fav=Warhammer + draw anim
+					ResetPlayerClean();
+					SetSettings(true, true, false, true, true);
+					SetItemFavorite(kIronGreatsword, true);
+					SetItemFavorite(kIronWarhammer, true);
+					EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+					SleepMs(650);
+					{
+						const std::string lbl = std::string("49_") + o.tag + "_Rgs2h_fav_wh";
+						auto s = InspectIedScene();
+						SKSE::log::info("NODE_DUMP [{}]: {}", lbl, FormatScene(s));
+						CaptureCaseViews(lbl);
+						CheckNoSheathOverlap(t, lbl, s);
+						VerifyCleanDrawAndSheathe(t, lbl, true, false, false);
+					}
+
+					// 3) Single equipped R=Greatsword (1H grip) + Fav=Warhammer + draw anim
+					DrawAndWait(true);
+					ToggleGrip();
+					SettleMs(350);
+					DrawAndWait(false);
+					SleepMs(550);
+					{
+						const std::string lbl = std::string("49_") + o.tag + "_Rgs1h_fav_wh";
+						auto s = InspectIedScene();
+						SKSE::log::info("NODE_DUMP [{}]: {}", lbl, FormatScene(s));
+						CaptureCaseViews(lbl);
+						CheckNoSheathOverlap(t, lbl, s);
+						VerifyCleanDrawAndSheathe(t, lbl, true, false, true);
+					}
+
+					// 4) Dual equipped R=Greatsword + L=Warhammer + draw anim
+					EquipItemAndWait(kIronWarhammer, kLeftHandSlot);
+					SleepMs(650);
+					{
+						const std::string lbl = std::string("49_") + o.tag + "_dual_Rgs_Lwh";
+						auto s = InspectIedScene();
+						SKSE::log::info("NODE_DUMP [{}]: {}", lbl, FormatScene(s));
+						CaptureCaseViews(lbl);
+						CheckNoSheathOverlap(t, lbl, s);
+						VerifyCleanDrawAndSheathe(t, lbl, true, true, true);
+					}
+				}
+
+				// Restore original outfit
+				ClearAllTestFavs();
+				SetBodyArmor(origBodyArmor);
+			} });
+
+			// 50. Direct weapon switches without unequipping everything in between
+			suite.push_back({ "50_ied_direct_weapon_switches", [=](TestContext& t) {
+				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll")) {
+					SKSE::log::info("50_ied_direct_weapon_switches: skipped (IED not loaded)");
+					return;
+				}
+				EnsureExtraTestItems();
+				ClearAllTestFavs();
+
+				auto VerifySwitch = [&](const char* a_label, bool a_expectR, bool a_expectL, bool a_expect1HGrip, bool a_drawCheck) {
+					SleepMs(650);
+					auto s = InspectIedScene();
+					SKSE::log::info("NODE_DUMP [{}]: {}", a_label, FormatScene(s));
+					CaptureCaseViews(a_label);
+					CheckNoSheathOverlap(t, a_label, s);
+					if (a_drawCheck) {
+						VerifyCleanDrawAndSheathe(t, a_label, a_expectR, a_expectL, a_expect1HGrip);
+					}
+				};
+
+				// --- Right-hand direct switches (no unequip between steps) ---
+				ResetPlayerClean();
+				SetSettings(true, true, false, true, true);
+				SetItemFavorite(kIronGreatsword, true);
+				SetItemFavorite(kIronWarhammer, true);
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				SleepMs(500);
+
+				// 50a: R=GS (2H) -> directly equip R=WH (2H)
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				VerifySwitch("50a_R_gs_to_wh", true, false, false, true);
+
+				// 50b: R=WH (2H) -> directly equip R=GS (2H)
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				VerifySwitch("50b_R_wh_to_gs", true, false, false, true);
+
+				// 50c: R=GS (2H) -> directly equip R=BA (2H) (with GS+BA fav)
+				SetItemFavorite(kIronWarhammer, false);
+				SetItemFavorite(kIronBattleaxe, true);
+				EquipItemAndWait(kIronBattleaxe, kBothHandsSlot);
+				VerifySwitch("50c_R_gs_to_ba", true, false, false, true);
+
+				// 50d: R=BA (2H) -> directly equip R=GS (2H)
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				VerifySwitch("50d_R_ba_to_gs", true, false, false, true);
+
+				// 50e: R=GS in 1H grip -> directly equip R=WH (2H)
+				SetItemFavorite(kIronBattleaxe, false);
+				SetItemFavorite(kIronWarhammer, true);
+				DrawAndWait(true);
+				ToggleGrip();
+				SettleMs(350);
+				DrawAndWait(false);
+				SleepMs(450);
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				VerifySwitch("50e_R_gs1h_to_wh", true, false, false, true);
+
+				// 50f: R=WH (2H) -> directly equip R=1H Iron Sword
+				EquipItemAndWait(kIronSword, kRightHandSlot);
+				VerifySwitch("50f_R_wh_to_1hsword", true, false, false, false);
+
+				// 50g: R=1H Iron Sword -> directly equip R=GS (remembers 1H grip from 50e because rememberGrip=true)
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				VerifySwitch("50g_R_1hsword_to_gs", true, false, true, true);
+
+				// --- Left-hand direct switches (no unequip between steps) ---
+				ResetPlayerClean();
+				SetSettings(true, true, false, true, true);
+				SetItemFavorite(kIronGreatsword, true);
+				SetItemFavorite(kIronWarhammer, true);
+				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
+				SleepMs(500);
+
+				// 50h: L=GS -> directly equip L=WH (single left-hand 2H keeps iGripSwitchMode==0)
+				EquipItemAndWait(kIronWarhammer, kLeftHandSlot);
+				VerifySwitch("50h_L_gs_to_wh", false, true, false, true);
+
+				// 50i: L=WH -> directly equip L=GS
+				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
+				VerifySwitch("50i_L_wh_to_gs", false, true, false, true);
+
+				// 50j: L=GS -> directly equip L=BA (with GS+BA fav)
+				SetItemFavorite(kIronWarhammer, false);
+				SetItemFavorite(kIronBattleaxe, true);
+				EquipItemAndWait(kIronBattleaxe, kLeftHandSlot);
+				VerifySwitch("50j_L_gs_to_ba", false, true, false, true);
+
+				// 50k: L=BA -> directly equip L=GS
+				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
+				VerifySwitch("50k_L_ba_to_gs", false, true, false, true);
+
+				// --- Dual-wield direct single-hand swaps (no unequip between steps) ---
+				ResetPlayerClean();
+				SetSettings(true, true, false, true, true);
+				SetItemFavorite(kIronGreatsword, true);
+				SetItemFavorite(kIronWarhammer, true);
+				SetItemFavorite(kIronBattleaxe, true);
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				EquipItemAndWait(kIronWarhammer, kLeftHandSlot);
+				SleepMs(500);
+
+				// 50l: R=GS + L=WH -> directly swap R to BA (keep L=WH)
+				EquipItemAndWait(kIronBattleaxe, kRightHandSlot);
+				VerifySwitch("50l_dual_Rgs_Lwh_swap_Rba", true, true, true, true);
+
+				// 50m: R=BA + L=WH -> directly swap L to GS (keep R=BA)
+				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
+				VerifySwitch("50m_dual_Rba_Lwh_swap_Lgs", true, true, true, true);
+
+				ClearAllTestFavs();
+			} });
+
+			suite.push_back({ "51_ied_hip_regressions", [=](TestContext& t) {
+				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll")) {
+					SKSE::log::info("skipping 51_ied_hip_regressions: IED not loaded");
+					return;
+				}
+				EnsureExtraTestItems();
+				ResetPlayerClean();
+				SetSettings(true, true, false, true, true);
+				ClearAllTestFavs();
+				auto sInit = InspectIedScene();
+				if (!sInit.hipPresetActive) {
+					SKSE::log::info("skipping 51_ied_hip_regressions: not in hip profile");
+					return;
+				}
+
+				auto waitForWs = [](int targetWs, int maxMs) -> bool {
+					for (int waited = 0; waited < maxMs; waited += 40) {
+						if (CaptureState().weaponState == targetWs) return true;
+						SleepMs(40);
+					}
+					return CaptureState().weaponState == targetWs;
+				};
+
+				struct TransitionReport
+				{
+					bool                     reachedTarget{ false };
+					int                      finalWs{ -1 };
+					int                      finalRt{ -1 };
+					int                      finalMode{ -1 };
+					bool                     was1P{ false };
+					int                      beginDrawCount{ 0 };
+					int                      backFlashFrames{ 0 };
+					int                      leftHipFlashFrames{ 0 };
+					bool                     sawBrief1hIdle{ false };
+					float                    peakHandX{ -999.0f };
+					float                    minHandX{ 999.0f };
+					float                    minDistRightHip{ 999.0f };
+					float                    minDistLeftHip{ 999.0f };
+					float                    maxPostDrawHandJump{ 0.0f };
+					int                      maxJumpMs{ -1 };
+					std::vector<std::string> equipClips;
+					std::vector<std::string> allClips;
+				};
+
+				auto RecordWeaponTransition = [&](const std::string& label, bool draw, bool expect2HStandalone) -> TransitionReport {
+					TransitionReport rep;
+					const auto evMark = EventMark();
+					const int targetWs = draw ? 3 : 0;
+					const auto startMs = NowMs();
+					DrawWeapon(draw);
+
+					bool targetReached = false;
+					std::uint64_t settledStartMs = 0;
+					bool hasPrevHand = false;
+					RE::NiPoint3 prevHand{};
+					std::uint64_t drawHandoffMs = 0;
+
+					for (int step = 0; step < 220; ++step) {
+						SleepMs(16);
+						const auto now = NowMs();
+						const int relMs = static_cast<int>(now - startMs);
+						auto st = CaptureState();
+						if (step == 0) rep.was1P = st.isFirstPerson;
+						rep.finalWs = st.weaponState;
+						rep.finalRt = st.graph3P.rt;
+						rep.finalMode = st.graph3P.mode;
+
+						const auto& activeClips = st.isFirstPerson ? st.graph1P.clips : st.graph3P.clips;
+						bool equipActive = false;
+						for (const auto& c : activeClips) {
+							std::string lc = c;
+							for (auto& ch : lc) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+							if (std::find(rep.allClips.begin(), rep.allClips.end(), lc) == rep.allClips.end()) {
+								rep.allClips.push_back(lc);
+							}
+							if (lc.find("equip") != std::string::npos) {
+								equipActive = true;
+								if (std::find(rep.equipClips.begin(), rep.equipClips.end(), lc) == rep.equipClips.end()) {
+									rep.equipClips.push_back(lc);
+								}
+							}
+							if (draw && expect2HStandalone && st.weaponState == 3 &&
+								(lc.find("1hm_idle") != std::string::npos || lc.find("1hm_walkarm") != std::string::npos || lc.find("1hm_runarm") != std::string::npos)) {
+								rep.sawBrief1hIdle = true;
+							}
+						}
+
+						if (!st.isFirstPerson) {
+							// Sample 3P right-hand pelvis-local trajectory + weapon socket flash check
+							RE::NiPoint3 handLocal{};
+							bool gotHand = false;
+							bool backFlash = false;
+							bool leftFlash = false;
+							RunOnGameThread([&] {
+								auto* p = RE::PlayerCharacter::GetSingleton();
+								auto* root = p ? p->Get3D(false) : nullptr;
+								if (!root) return;
+								auto* pelvis = root->GetObjectByName("NPC Pelvis [Pelv]");
+								auto* rhand = root->GetObjectByName("NPC R Hand [RHnd]");
+								if (pelvis && rhand) {
+									const RE::NiPoint3 dp = rhand->world.translate - pelvis->world.translate;
+									const auto& R = pelvis->world.rotate;
+									handLocal.x = R.entry[0][0] * dp.x + R.entry[1][0] * dp.y + R.entry[2][0] * dp.z;
+									handLocal.y = R.entry[0][1] * dp.x + R.entry[1][1] * dp.y + R.entry[2][1] * dp.z;
+									handLocal.z = R.entry[0][2] * dp.x + R.entry[1][2] * dp.y + R.entry[2][2] * dp.z;
+									gotHand = true;
+								}
+								if (auto* wb = root->GetObjectByName("WeaponBack")) {
+									const char* pName = (wb->parent && wb->parent->name.c_str()) ? wb->parent->name.c_str() : "";
+									const bool onFsm = std::strstr(pName, "FSM") != nullptr;
+									if (!onFsm) {
+										if (auto* n = wb->AsNode()) {
+											for (auto& ch : n->GetChildren()) {
+												if (ch && !ch->GetAppCulled()) { backFlash = true; break; }
+											}
+										}
+									}
+								}
+								for (const char* ln : { "WeaponSword", "WeaponAxe", "WeaponMace", "WeaponSwordLeft", "WeaponAxeLeft", "WeaponMaceLeft" }) {
+									if (auto* lo = root->GetObjectByName(ln)) {
+										if (auto* n = lo->AsNode()) {
+											for (auto& ch : n->GetChildren()) {
+												if (ch && !ch->GetAppCulled()) { leftFlash = true; break; }
+											}
+										}
+									}
+								}
+							});
+							if (backFlash) ++rep.backFlashFrames;
+							if (leftFlash) ++rep.leftHipFlashFrames;
+							if (gotHand) {
+								if (equipActive || st.weaponState == 1 || st.weaponState == 2 || st.weaponState == 4 || st.weaponState == 5) {
+									if (handLocal.x > rep.peakHandX) rep.peakHandX = handLocal.x;
+									if (handLocal.x < rep.minHandX) rep.minHandX = handLocal.x;
+									const float dRight = (handLocal - RE::NiPoint3(13.2f, 14.2f, 13.9f)).Length();
+									const float dLeft = (handLocal - RE::NiPoint3(-13.2f, 14.2f, 13.9f)).Length();
+									if (dRight < rep.minDistRightHip) rep.minDistRightHip = dRight;
+									if (dLeft < rep.minDistLeftHip) rep.minDistLeftHip = dLeft;
+								}
+								if (draw && st.weaponState == 3 && drawHandoffMs == 0) {
+									drawHandoffMs = now;
+								}
+								if (hasPrevHand && draw && drawHandoffMs != 0 && (now - drawHandoffMs) >= 60) {
+									const float jump = (handLocal - prevHand).Length();
+									if (jump > rep.maxPostDrawHandJump) {
+										rep.maxPostDrawHandJump = jump;
+										rep.maxJumpMs = relMs;
+									}
+								}
+								prevHand = handLocal;
+								hasPrevHand = true;
+							}
+						}
+
+						if (st.weaponState == targetWs && !equipActive) {
+							if (!targetReached) {
+								targetReached = true;
+								settledStartMs = now;
+							} else if (now - settledStartMs >= 260) {
+								rep.reachedTarget = true;
+								break;
+							}
+						} else {
+							targetReached = false;
+						}
+					}
+
+					{
+						std::lock_guard lock(g_eventMutex);
+						for (std::size_t idx = evMark; idx < g_events.size(); ++idx) {
+							if (g_events[idx].tag == "BeginWeaponDraw") {
+								++rep.beginDrawCount;
+							}
+						}
+					}
+
+					std::string eqStr;
+					for (const auto& c : rep.equipClips) eqStr += (eqStr.empty() ? "" : ",") + c;
+					SKSE::log::info("TRANSITION [{}] draw={} ok={} ws={} rt={} m={} beginDraws={} backFlash={} leftFlash={} brief1h={} peakX={:.1f} dRHip={:.1f} dLHip={:.1f} maxJump={:.1f}@{}ms equip=[{}]",
+						label, draw, rep.reachedTarget, rep.finalWs, rep.finalRt, rep.finalMode,
+						rep.beginDrawCount, rep.backFlashFrames, rep.leftHipFlashFrames, rep.sawBrief1hIdle,
+						rep.peakHandX, rep.minDistRightHip, rep.minDistLeftHip,
+						rep.maxPostDrawHandJump, rep.maxJumpMs, eqStr);
+					return rep;
+				};
+
+				auto CheckLeftHipDrawAndSheathe = [&](const std::string& label, RE::FormID weapId, bool standalone2H) {
+					auto sc = InspectIedScene();
+					SKSE::log::info("NODE_DUMP [{}_sheathed]: {}", label, FormatScene(sc));
+					bool onLeftHip = false;
+					for (const auto& e : sc.entries) {
+						if (e.node == "WeaponBack" && e.parent.find("FSM") != std::string::npos && e.lx < -5.0f && e.distPelvis <= 36.0f) {
+							onLeftHip = true;
+						}
+					}
+					t.Check(onLeftHip && CountAt(sc, { "WeaponSword", "WeaponAxe", "WeaponMace" }) == 0,
+						label + ": expected WeaponBack on LEFT hip (MOV WeaponBackFSM, lx<-5): " + FormatScene(sc));
+					CaptureCaseViews(label + "_sheathed");
+
+					auto dr = RecordWeaponTransition(label + "_draw", true, standalone2H);
+					std::string drClips;
+					bool sawWrongDraw = false;
+					for (const auto& c : dr.equipClips) {
+						drClips += (drClips.empty() ? "" : ",") + c;
+						if (c.find("axe_equip") != std::string::npos || c.find("mace_equip") != std::string::npos) {
+							sawWrongDraw = true;
+						}
+					}
+					t.Check(dr.reachedTarget, label + ": draw did not settle to kDrawn (ws=" + std::to_string(dr.finalWs) + ")");
+					t.Check(dr.beginDrawCount <= 1, label + ": duplicate BeginWeaponDraw during draw (" + std::to_string(dr.beginDrawCount) + ")");
+					t.Check(dr.backFlashFrames == 0 && dr.leftHipFlashFrames == 0,
+						label + ": weapon jumped off FSM or onto 1H node during draw (back=" + std::to_string(dr.backFlashFrames) + " 1hNode=" + std::to_string(dr.leftHipFlashFrames) + ")");
+					if (!dr.was1P) {
+						t.Check(!sawWrongDraw, label + ": draw played wrong-side axe/mace clip: [" + drClips + "]");
+						t.Check(dr.minHandX <= -10.0f && dr.minDistLeftHip <= 15.0f,
+							label + ": right hand did not reach LEFT hip on draw (minX=" + std::to_string(dr.minHandX) +
+							" dLHip=" + std::to_string(dr.minDistLeftHip) + " dRHip=" + std::to_string(dr.minDistRightHip) + ")");
+						if (standalone2H) {
+							t.Check(!dr.sawBrief1hIdle, label + ": brief 1hm_idle tweak detected after standalone 2H hip draw");
+						}
+					}
+
+					auto sh = RecordWeaponTransition(label + "_sheathe", false, standalone2H);
+					std::string shClips;
+					bool sawWrongSh = false;
+					for (const auto& c : sh.equipClips) {
+						shClips += (shClips.empty() ? "" : ",") + c;
+						if (c.find("axe_unequip") != std::string::npos || c.find("mace_unequip") != std::string::npos) {
+							sawWrongSh = true;
+						}
+					}
+					t.Check(sh.reachedTarget && sh.finalWs == 0, label + ": sheath should settle to kSheathed (ws=" + std::to_string(sh.finalWs) + ")");
+					t.Check(sh.backFlashFrames == 0 && sh.leftHipFlashFrames == 0,
+						label + ": weapon jumped off FSM or onto 1H node during sheath (back=" + std::to_string(sh.backFlashFrames) + " 1hNode=" + std::to_string(sh.leftHipFlashFrames) + ")");
+					if (!sh.was1P) {
+						t.Check(!sawWrongSh, label + ": sheath played wrong-side axe/mace clip: [" + shClips + "]");
+					}
+					(void)weapId;
+				};
+
+				// 51a: Greatsword standalone on left hip -> cross-draw from left hip + clean sheath
+				ResetPlayerClean();
+				SetSettings(true, true, false, true, true);
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				SleepMs(200);
+				CheckLeftHipDrawAndSheathe("51a_hip_gs", kIronGreatsword, true);
+
+				// 51b: Battleaxe standalone on left hip -> cross-draw from left hip (NOT axe_equip) + clean sheath
+				ResetPlayerClean();
+				SetSettings(true, true, false, true, true);
+				EquipItemAndWait(kIronBattleaxe, kBothHandsSlot);
+				SleepMs(200);
+				CheckLeftHipDrawAndSheathe("51b_hip_ba", kIronBattleaxe, true);
+
+				// 51c: Warhammer standalone on left hip -> cross-draw from left hip (NOT axe_equip) + clean sheath
+				ResetPlayerClean();
+				SetSettings(true, true, false, true, true);
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				SleepMs(200);
+				CheckLeftHipDrawAndSheathe("51c_hip_wh", kIronWarhammer, true);
+
+				// 51d: Dual-wield WH (R, left hip) + GS (L, right hip) -> symmetric hips, clean draw/sheath -> unequip left GS -> WH stays on left hip
+				ResetPlayerClean();
+				SetSettings(true, true, false, true, true);
+				EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
+				SleepMs(350);
+				{
+					auto sDual = InspectIedScene();
+					SKSE::log::info("NODE_DUMP [51d_dual_Rwh_Lgs]: {}", FormatScene(sDual));
+					bool rLeftHip = false, lRightHip = false;
+					for (const auto& e : sDual.entries) {
+						if (e.node == "WeaponBack" && e.parent.find("FSM") != std::string::npos && e.lx < -5.0f) rLeftHip = true;
+						if (e.node == "WeaponBackLeft" && e.parent.find("LeftFSM") != std::string::npos && e.lx > 5.0f) lRightHip = true;
+					}
+					t.Check(rLeftHip && lRightHip,
+						"51d: expected symmetric dual hips (R on WeaponBackFSM lx<-5, L on WeaponBackLeftFSM lx>+5): " + FormatScene(sDual));
+					CaptureCaseViews("51d_dual_Rwh_Lgs");
+					VerifyCleanDrawAndSheathe(t, "51d_dual_Rwh_Lgs", true, true, true);
+				}
+				UnequipItem(kIronGreatsword, kLeftHandSlot);
+				SleepMs(400);
+				{
+					auto sAfter = InspectIedScene();
+					SKSE::log::info("NODE_DUMP [51d_wh_after_unequip_left]: {}", FormatScene(sAfter));
+					bool stillLeftHip = false;
+					for (const auto& e : sAfter.entries) {
+						if (e.node == "WeaponBack" && e.parent.find("FSM") != std::string::npos && e.lx < -5.0f) stillLeftHip = true;
+					}
+					t.Check(stillLeftHip, "51d: Warhammer after unequipping left-hand GS must stay on left hip (WeaponBackFSM): " + FormatScene(sAfter));
+					CaptureCaseViews("51d_wh_after_unequip_left");
+				}
+
+				// 51e: Left-hand BA & WH standalone -> right hip (WeaponBackAxeMaceLeftFSM, lx>+5), clean draw/sheath, unequip returns fav cleanly
+				ClearAllTestFavs();
+				ResetPlayerClean();
+				SetItemFavorite(kIronBattleaxe, true);
+				SetItemFavorite(kIronWarhammer, true);
+				for (auto [lbl, wid] : std::vector<std::pair<const char*, RE::FormID>>{ { "51e_left_ba", kIronBattleaxe }, { "51e_left_wh", kIronWarhammer } }) {
+					EquipItemAndWait(wid, kLeftHandSlot);
+					SleepMs(300);
+					auto sc = InspectIedScene();
+					SKSE::log::info("NODE_DUMP [{}]: {}", lbl, FormatScene(sc));
+					bool onRightHip = false;
+					for (const auto& e : sc.entries) {
+						if (e.node == "WeaponBackAxeMaceLeft" && e.parent.find("LeftFSM") != std::string::npos && e.lx > 5.0f && e.distPelvis <= 36.0f) {
+							onRightHip = true;
+						}
+					}
+					t.Check(onRightHip, std::string(lbl) + ": expected left 2H on right hip (WeaponBackAxeMaceLeftFSM, lx>+5): " + FormatScene(sc));
+					CaptureCaseViews(lbl);
+					VerifyCleanDrawAndSheathe(t, lbl, false, true, false);
+					UnequipItem(wid, kLeftHandSlot);
+					SleepMs(350);
+				}
+				ClearAllTestFavs();
+
+				// 51f: Single wield + offhand (spell, torch, shield) for GS, BA, WH -> left hip, no wrong-side axe/mace draw/sheath
+				struct OffhandCase { const char* name; RE::FormID weap; };
+				const std::vector<OffhandCase> ohCases = {
+					{ "gs", kIronGreatsword },
+					{ "ba", kIronBattleaxe },
+					{ "wh", kIronWarhammer },
+				};
+				for (const auto& wc : ohCases) {
+					for (int oh = 0; oh < 3; ++oh) {
+						const char* ohName = (oh == 0) ? "spell" : (oh == 1) ? "torch" : "shield";
+						std::string lbl = std::string("51f_") + wc.name + "_" + ohName;
+						ResetPlayerClean();
+						SetSettings(true, true, false, true, true);
+						EquipItemAndWait(wc.weap, kBothHandsSlot);
+						if (oh == 0) EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
+						else if (oh == 1) EquipItemAndWait(kTorch, kLeftHandSlot);
+						else EquipItemAndWait(kIronShield, kLeftHandSlot);
+						SleepMs(250);
+						CheckLeftHipDrawAndSheathe(lbl, wc.weap, false);
+					}
+				}
+
+				// 51g: Locomotion draw + sheathe on hip for GS, BA, WH
+				for (const auto& wc : ohCases) {
+					ResetPlayerClean();
+					SetSettings(true, true, false, true, true);
+					EquipItemAndWait(wc.weap, kBothHandsSlot);
+					SleepMs(200);
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(300);
+					CheckLeftHipDrawAndSheathe(std::string("51g_loco_") + wc.name, wc.weap, true);
+					SetMoveVec(0.0f, 0.0f, false);
+				}
+
+				ClearAllTestFavs();
+				(void)waitForWs;
+			} });
+
+			// 52. Rapid unsheathe -> immediate sheathe while running (repro for stuck sheathe during locomotion)
+			suite.push_back({ "52_rapid_run_draw_sheathe", [=](TestContext& t) {
+				struct Case {
+					const char* name;
+					RE::FormID rightWeap;
+					RE::FormID leftWeap;
+					bool toggle1H;
+					bool earlyPressBeforeOut;
+					bool iedIntegration = true;
+				};
+				const std::vector<Case> cases = {
+					{ "vanilla_1h_after_out",  kIronSword,      0,              false, false },
+					{ "gs_2h_after_out",       kIronGreatsword, 0,              false, false },
+					{ "ba_2h_after_out",       kIronBattleaxe,  0,              false, false },
+					{ "wh_2h_after_out",       kIronWarhammer,  0,              false, false },
+					{ "gs_1h_after_out",       kIronGreatsword, 0,              true,  false },
+					{ "ba_1h_after_out",       kIronBattleaxe,  0,              true,  false },
+					{ "wh_1h_after_out",       kIronWarhammer,  0,              true,  false },
+					{ "dual_gs_wh_after_out",  kIronGreatsword, kIronWarhammer, false, false },
+					{ "gs_2h_early_press",     kIronGreatsword, 0,              false, true  },
+					{ "gs_1h_early_press",     kIronGreatsword, 0,              true,  true  },
+					{ "wh_1h_early_press",     kIronWarhammer,  0,              true,  true  },
+					{ "standalone_wh_1h_early_press", kIronWarhammer, 0, true, true, false },
+				};
+				for (const auto& c : cases) {
+					ResetPlayerClean();
+					SetSettings(true, true, false, true, c.iedIntegration);
+					EquipItemAndWait(c.rightWeap, c.rightWeap == kIronSword ? kRightHandSlot : kBothHandsSlot);
+					if (c.leftWeap) {
+						EquipItemAndWait(c.leftWeap, kLeftHandSlot);
+					}
+					if (c.toggle1H) {
+						DrawAndWait(true);
+						ToggleGrip();
+						SettleMs(400);
+						DrawAndWait(false);
+						SettleMs(300);
+					}
+					// Keep running continuously through draw AND sheathe
+					SetMoveVec(0.0f, 1.0f, true);
+					SleepMs(300);
+					const auto mark = EventMark();
+					RunOnGameThread([] {
+						if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+							p->DrawWeaponMagicHands(true);
+						}
+					});
+					// Wait for weaponDraw (ws == 3)
+					bool sawDrawn = false;
+					for (int i = 0; i < 200; ++i) {
+						int ws = 0;
+						RunOnGameThread([&] {
+							if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+								ws = static_cast<int>(p->AsActorState()->GetWeaponState());
+							}
+						});
+						if (ws == 3) { sawDrawn = true; break; }
+						SleepMs(10);
+					}
+					if (c.earlyPressBeforeOut) {
+						// Simulate pressing R right after weaponDraw while equip clip is still finishing
+						SleepMs(80);
+						RunOnGameThread([] {
+							if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+								p->DrawWeaponMagicHands(false);
+							}
+						});
+					} else {
+						// Wait for WeapEquip_Out / WeapEquip_OutMoving (draw finished while running)
+						for (int i = 0; i < 150; ++i) {
+							auto evsNow = GetEventsSnapshot();
+							bool sawOut = false;
+							for (std::size_t k = mark; k < evsNow.size(); ++k) {
+								if (evsNow[k].tag == "WeapEquip_Out" || evsNow[k].tag == "WeapEquip_OutMoving") {
+									sawOut = true;
+									break;
+								}
+							}
+							if (sawOut) break;
+							SleepMs(10);
+						}
+						// Immediately sheathe while STILL running
+						RunOnGameThread([] {
+							if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+								p->DrawWeaponMagicHands(false);
+							}
+						});
+					}
+					// Poll up to 1500ms for kSheathed WHILE STILL RUNNING, tracking speed
+					int finalWs = -1;
+					bool sheathedWhileRunning = false;
+					float minSpeed = 9999.0f;
+					float maxSpeed = 0.0f;
+					for (int i = 0; i < 150; ++i) {
+						float sp = 0.0f;
+						RunOnGameThread([&] {
+							if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+								finalWs = static_cast<int>(p->AsActorState()->GetWeaponState());
+								p->GetGraphVariableFloat("Speed", sp);
+							}
+						});
+						if (sp < minSpeed) minSpeed = sp;
+						if (sp > maxSpeed) maxSpeed = sp;
+						if (finalWs == 0) { sheathedWhileRunning = true; break; }
+						SleepMs(10);
+					}
+					// If early press was dropped, check if pressing R again after draw-out while STILL running works
+					bool retrySheathed = false;
+					if (c.earlyPressBeforeOut && !sheathedWhileRunning) {
+						RunOnGameThread([] {
+							if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+								p->DrawWeaponMagicHands(false);
+							}
+						});
+						for (int i = 0; i < 150; ++i) {
+							RunOnGameThread([&] {
+								if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+									finalWs = static_cast<int>(p->AsActorState()->GetWeaponState());
+								}
+							});
+							if (finalWs == 0) { retrySheathed = true; break; }
+							SleepMs(10);
+						}
+					}
+					auto stPost = CaptureState();
+					SetMoveVec(0.0f, 0.0f, false);
+					auto joinClips = [](const std::vector<std::string>& v) {
+						std::string out;
+						for (const auto& s : v) { out += (out.empty() ? "" : ",") + s; }
+						return out;
+					};
+					auto evs = GetEventsSnapshot();
+					std::string evStr;
+					for (std::size_t i = mark; i < evs.size(); ++i) {
+						evStr += (evStr.empty() ? "" : ",") + evs[i].tag + "(rt=" + std::to_string(evs[i].rt) + ")";
+					}
+					SKSE::log::info("LOCO_SHEATHE [{}]: drawn={} sheathedRunning={} retrySheathed={} finalWs={} minSp={:.1f} maxSp={:.1f} post(rt={},m={},clips=[{}]) evs=[{}]",
+						c.name, sawDrawn, sheathedWhileRunning, retrySheathed, finalWs, minSpeed, maxSpeed,
+						stPost.graph3P.rt, stPost.graph3P.mode, joinClips(stPost.graph3P.clips), evStr);
+					if (c.leftWeap == 0) {
+						const bool dwLeak = evStr.find("WPNLeftHandDraw") != std::string::npos ||
+							joinClips(stPost.graph3P.clips).find("DW_ShieldAdjustment") != std::string::npos;
+						t.Check(!dwLeak, std::string(c.name) + ": single weapon played dual-wield draw/sheathe animation");
+					}
+					t.Check(sawDrawn && sheathedWhileRunning && minSpeed > 100.0f,
+						std::string(c.name) + ": must sheathe on first press while continuously running (drawn=" +
+						std::to_string(sawDrawn) + " sheathed=" + std::to_string(sheathedWhileRunning) +
+						" retry=" + std::to_string(retrySheathed) +
+						" finalWs=" + std::to_string(finalWs) + " minSp=" + std::to_string(minSpeed) + ")");
+				}
 			} });
 
 			return suite;
@@ -4990,11 +6692,20 @@ namespace GripSwitchTests
 			for (const auto& tc : baseSuite) {
 				runnable.push_back({ tc.name, tc.fn, false, false });
 			}
+			auto is3POnlyIedTest = [](const std::string& n) {
+				return n.starts_with("45_ied") || n.starts_with("46_ied") ||
+				       n.starts_with("47_ied") || n.starts_with("48_ied") ||
+				       n.starts_with("49_ied") || n.starts_with("50_ied");
+			};
 			for (const auto& tc : baseSuite) {
+				if (is3POnlyIedTest(tc.name)) {
+					continue;
+				}
 				runnable.push_back({ tc.name + "_1p", tc.fn, false, true });
 			}
 			for (const auto& tc : baseSuite) {
-				if (tc.name == "15_movement_walk_run_erratic" ||
+				if (is3POnlyIedTest(tc.name) ||
+					tc.name == "15_movement_walk_run_erratic" ||
 					tc.name == "24_locomotion_transitions_static_and_bound" ||
 					tc.name == "32_locomotion_torch_equip_and_re_equip_2h" ||
 					tc.name == "36_bound_2h_running_equip_left_2h" ||

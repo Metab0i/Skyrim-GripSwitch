@@ -64,6 +64,20 @@ def build_and_deploy(skyrim_dir: Path) -> None:
         if not src.is_file():
             raise SystemExit(f"Expected built plugin missing: {src}")
         shutil.copy2(src, plugins_dir / dll)
+    # Also deploy GripSwitch IED profiles so Skyrim Data matches the repo
+    for sub in ("Slot", "NodeOverrides"):
+        src_dir = REPO_ROOT / "ied" / "SKSE" / "Plugins" / "IED" / "Profiles" / sub
+        dst_dir = plugins_dir / "IED" / "Profiles" / sub
+        if src_dir.is_dir() and dst_dir.is_dir():
+            for jf in src_dir.glob("GripSwitch*.json"):
+                shutil.copy2(jf, dst_dir / jf.name)
+    # Deploy GripSwitch IED SkeletonExtensions (ExtraGearNodes for left-hand 2H hip placement)
+    ext_src = REPO_ROOT / "ied" / "SKSE" / "Plugins" / "IED" / "SkeletonExtensions" / "ExtraGearNodes"
+    ext_dst = plugins_dir / "IED" / "SkeletonExtensions" / "ExtraGearNodes"
+    if ext_src.is_dir():
+        ext_dst.mkdir(parents=True, exist_ok=True)
+        for jf in ext_src.glob("*.json"):
+            shutil.copy2(jf, ext_dst / jf.name)
 
 
 def kill_skyrim() -> None:
@@ -154,6 +168,136 @@ def print_report(data: dict) -> int:
             print(f"    {h['line']}: {h['ms'] / 1000:.1f}s, {h['calls']} calls, {h['capped']} capped")
     return 0 if failed == 0 and passed > 0 else 1
 
+def build_ied_preset_default_config(skyrim_dir: Path, preset: str) -> dict:
+    """Clone IED DefaultConfig.json and merge GripSwitch Back or Hips Slot + NodeOverrides into default_player."""
+    ied_dir = skyrim_dir / "Data" / "SKSE" / "Plugins" / "IED"
+    base_path = ied_dir / "DefaultConfig.json"
+    cfg = json.loads(base_path.read_text(encoding="utf-8"))
+    profile_name = "GripSwitch - 2hw Hips.json" if preset == "hips" else "GripSwitch - 2hw Back.json"
+    slot_profile = json.loads(
+        (REPO_ROOT / "ied" / "SKSE" / "Plugins" / "IED" / "Profiles" / "Slot" / profile_name).read_text(encoding="utf-8")
+    )
+    no_profile = json.loads(
+        (REPO_ROOT / "ied" / "SKSE" / "Plugins" / "IED" / "Profiles" / "NodeOverrides" / profile_name).read_text(encoding="utf-8")
+    )
+
+    # Merge Slot (Display manager) entries for player
+    dp_slot = cfg["data"]["slot"]["data"]["default_player"]["data"]
+    for k, v in slot_profile.get("data", {}).items():
+        dp_slot[k] = v
+
+    # Merge NodeOverrides (Gear positioning) transform + placement entries for player
+    dp_tf = cfg["data"]["transforms"]["data"]["default_player"]["data"]
+    if "data" in no_profile.get("data", {}):
+        dp_tf.setdefault("data", {})
+        for k, v in no_profile["data"]["data"].items():
+            dp_tf["data"][k] = v
+    if "pdata" in no_profile.get("data", {}):
+        dp_tf.setdefault("pdata", {})
+        for k, v in no_profile["data"]["pdata"].items():
+            dp_tf["pdata"][k] = v
+    return cfg
+
+
+def print_ied_diagnostics(log_path: Path) -> None:
+    if not log_path.is_file():
+        return
+    lines = [
+        ln.strip()
+        for ln in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if "NODE_DUMP" in ln or "DRAW_TRACE" in ln
+    ]
+    if not lines:
+        return
+    print("\n=== IED Node & Draw Diagnostics ===")
+    for ln in lines:
+        idx = ln.find("NODE_DUMP")
+        if idx < 0:
+            idx = ln.find("DRAW_TRACE")
+        print(" ", ln[idx:])
+
+def process_screenshots(shot_dir: Path, log_path: Path) -> None:
+    """Convert captured .bmp files to cropped character-centered .pngs and build labeled contact sheets."""
+    if not shot_dir.is_dir():
+        return
+    bmps = sorted(shot_dir.glob("*.bmp"))
+    if not bmps:
+        return
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        print(f"Screenshots saved as BMPs in {shot_dir} (Pillow not installed for contact sheets)")
+        return
+
+    # Parse NODE_DUMP lines by case label for sheet annotations
+    dumps: dict[str, str] = {}
+    if log_path.is_file():
+        for ln in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            idx = ln.find("NODE_DUMP [")
+            if idx >= 0:
+                rest = ln[idx + len("NODE_DUMP ["):]
+                end = rest.find("]: ")
+                if end > 0:
+                    dumps[rest[:end]] = rest[end + 3:].strip()
+
+    # Convert BMP -> center-cropped PNG focusing on the character + weapons
+    cases: dict[str, dict[str, Path]] = {}
+    for bmp in bmps:
+        stem = bmp.stem
+        parts = stem.rsplit("_", 1)
+        if len(parts) == 2 and parts[1] in ("back", "rside", "lside"):
+            case_name, angle = parts
+        else:
+            case_name, angle = stem, "view"
+        png = bmp.with_suffix(".png")
+        with Image.open(bmp) as im:
+            w, h = im.size
+            # Character is centered; crop vertical band 700x820 around center for crisp weapon visibility
+            cw = min(w, int(h * 0.78))
+            ch = min(h, int(h * 0.92))
+            left = max(0, (w - cw) // 2)
+            top = max(0, (h - ch) // 2)
+            cropped = im.crop((left, top, left + cw, top + ch))
+            cropped.save(png, optimize=True)
+        bmp.unlink()
+        cases.setdefault(case_name, {})[angle] = png
+
+    # Build contact sheets (4 cases per sheet, 3 angles per row: back | rside | lside)
+    angles = ("back", "rside", "lside")
+    tile_w, tile_h = 340, 400
+    header_h = 34
+    rows_per_sheet = 4
+    sorted_cases = sorted(cases.keys())
+    sheet_paths: list[Path] = []
+    for s_idx in range(0, len(sorted_cases), rows_per_sheet):
+        batch = sorted_cases[s_idx:s_idx + rows_per_sheet]
+        sheet = Image.new("RGB", (tile_w * 3, (tile_h + header_h) * len(batch)), (24, 24, 28))
+        draw = ImageDraw.Draw(sheet)
+        for r_idx, cname in enumerate(batch):
+            y0 = r_idx * (tile_h + header_h)
+            dump_txt = dumps.get(cname, "")
+            # Shorten dump to fit banner
+            banner = f"{cname}   {dump_txt}"
+            if len(banner) > 155:
+                banner = banner[:152] + "..."
+            draw.rectangle([0, y0, tile_w * 3, y0 + header_h], fill=(38, 40, 48))
+            draw.text((8, y0 + 10), banner, fill=(240, 240, 245))
+            for c_idx, ang in enumerate(angles):
+                p = cases[cname].get(ang)
+                if not p or not p.is_file():
+                    continue
+                with Image.open(p) as im:
+                    im_r = im.resize((tile_w, tile_h), Image.Resampling.LANCZOS)
+                    sheet.paste(im_r, (c_idx * tile_w, y0 + header_h))
+                    draw.rectangle([c_idx * tile_w + 4, y0 + header_h + 4, c_idx * tile_w + 54, y0 + header_h + 20], fill=(0, 0, 0))
+                    draw.text((c_idx * tile_w + 8, y0 + header_h + 6), ang, fill=(255, 220, 100))
+        sp = shot_dir / f"sheet_{s_idx // rows_per_sheet + 1:02d}.png"
+        sheet.save(sp, optimize=True)
+        sheet_paths.append(sp)
+    print(f"\nScreenshots ({len(bmps)} frames, {len(sorted_cases)} cases) -> {shot_dir}")
+    for sp in sheet_paths:
+        print(f"  contact sheet: {sp}")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run GripSwitch automated in-game tests.")
@@ -169,6 +313,14 @@ def main() -> int:
     parser.add_argument("--rerun-failed", action="store_true", help="Run only the tests that failed in the last results.")
     parser.add_argument("--fail-fast", action="store_true", help="Stop after the first failing test.")
     parser.add_argument("--no-exit", action="store_true", help="Leave Skyrim running after tests complete.")
+    parser.add_argument(
+        "--ied-preset",
+        choices=("back", "hips", "both"),
+        default="",
+        help="Inject GripSwitch IED Back/Hips profile via ForceDefaultConfig + DefaultConfigUser.json (restored on exit).",
+    )
+    parser.add_argument("--screenshots", default="", help="Directory for test screenshots (auto-enabled under tests/screenshots/<preset> with --ied-preset).")
+    parser.add_argument("--no-screenshots", action="store_true", help="Disable screenshot capture.")
     parser.add_argument("--no-build", action="store_true", help="Skip building and deploying DLLs.")
     parser.add_argument("--skyrim-dir", type=Path, default=DEFAULT_SKYRIM_DIR)
     parser.add_argument("--saves-dir", type=Path, default=DEFAULT_SAVES_DIR)
@@ -204,63 +356,109 @@ def main() -> int:
     if not args.no_build:
         build_and_deploy(args.skyrim_dir)
 
-    if results_path.exists():
-        results_path.unlink()
+    presets = ["back", "hips"] if args.ied_preset == "both" else ([args.ied_preset] if args.ied_preset else [""])
+    overall_rc = 0
 
-    cfg_lines = [
-        f"save={save_name}",
-        f"filter={args.filter}",
-        f"tier={args.tier}",
-        f"tests={','.join(rerun)}",
-        f"fail_fast={'1' if args.fail_fast else '0'}",
-        f"results={results_path}",
-        f"exit_after={'0' if args.no_exit else '1'}",
-    ]
-    cfg_path.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
+    ied_ini = plugins_dir / "ImmersiveEquipmentDisplays.ini"
+    ied_user_cfg = plugins_dir / "IED" / "DefaultConfigUser.json"
+    test_log = Path.home() / "Documents" / "My Games" / "Skyrim Special Edition" / "SKSE" / "GripSwitchTests.log"
+    run_stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
 
-    try:
-        skse_loader = args.skyrim_dir / "skse64_loader.exe"
-        if not skse_loader.is_file():
-            raise SystemExit(f"SKSE loader not found: {skse_loader}")
+    for preset in presets:
+        orig_ini_bytes = ied_ini.read_bytes() if (preset and ied_ini.is_file()) else None
+        orig_user_cfg_bytes = ied_user_cfg.read_bytes() if (preset and ied_user_cfg.is_file()) else None
 
-        what = f"{len(rerun)} failed test(s)" if rerun else f"tier={args.tier}, filter={args.filter or '*'}"
-        print(f"Launching Skyrim SE via SKSE (save={save_name}, {what})...", flush=True)
-        # The loader starts the game and exits once SKSE is injected.
-        subprocess.run([str(skse_loader)], cwd=str(args.skyrim_dir), check=False)
-        pid = skyrim_pid()
-        if pid is None:
-            print("ERROR: SkyrimSE.exe did not start.", file=sys.stderr)
-            return 2
+        if preset:
+            print(f"\n>>> Injecting IED preset: {preset.upper()} (temporary DefaultConfigUser.json + ForceDefaultConfig=true)", flush=True)
+            merged = build_ied_preset_default_config(args.skyrim_dir, preset)
+            ied_user_cfg.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+            if orig_ini_bytes is not None:
+                ini_text = orig_ini_bytes.decode("utf-8", errors="replace")
+                if "ForceDefaultConfig=" in ini_text:
+                    ini_text = ini_text.replace("ForceDefaultConfig=false", "ForceDefaultConfig=true")
+                else:
+                    ini_text += "\nForceDefaultConfig=true\n"
+                ied_ini.write_text(ini_text, encoding="utf-8")
 
-        if args.no_exit:
-            # The game stays up: watch for the final results instead of the process.
-            while True:
-                if results_path.is_file():
-                    try:
-                        if json.loads(results_path.read_text(encoding="utf-8")).get("complete", False):
-                            break
-                    except (OSError, json.JSONDecodeError):
-                        pass
-                if skyrim_pid() is None:
-                    break
-                time.sleep(1.0)
-        else:
-            wait_for_exit(pid)
+        if results_path.exists():
+            results_path.unlink()
 
-        if not results_path.is_file():
-            print("ERROR: SkyrimSE.exe exited before writing test results!", file=sys.stderr)
-            return 2
-        data = json.loads(results_path.read_text(encoding="utf-8"))
-        if not data.get("complete", False):
-            print("WARNING: SkyrimSE.exe exited before completing all tests; showing partial results:")
-            print_report(data)
-            return 2
-        return print_report(data)
-    finally:
-        # Remove trigger cfg so normal manual launches stay dormant
-        if cfg_path.exists():
-            cfg_path.unlink()
+        shot_dir: Path | None = None
+        if not args.no_screenshots:
+            base_shots = Path(args.screenshots) if args.screenshots else (REPO_ROOT / "tests" / "screenshots")
+            if args.screenshots or preset:
+                shot_dir = base_shots / run_stamp / (preset or "default")
+                shot_dir.mkdir(parents=True, exist_ok=True)
+                print(f">>> Screenshots folder: {shot_dir}", flush=True)
+        cfg_lines = [
+            f"save={save_name}",
+            f"filter={args.filter}",
+            f"tier={args.tier}",
+            f"tests={','.join(rerun)}",
+            f"fail_fast={'1' if args.fail_fast else '0'}",
+            f"results={results_path}",
+            f"exit_after={'0' if args.no_exit else '1'}",
+            f"screenshots_dir={shot_dir if shot_dir else ''}",
+        ]
+        cfg_path.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
 
+        try:
+            skse_loader = args.skyrim_dir / "skse64_loader.exe"
+            if not skse_loader.is_file():
+                raise SystemExit(f"SKSE loader not found: {skse_loader}")
+
+            what = f"{len(rerun)} failed test(s)" if rerun else f"tier={args.tier}, filter={args.filter or '*'}"
+            tag = f", ied-preset={preset}" if preset else ""
+            print(f"Launching Skyrim SE via SKSE (save={save_name}, {what}{tag})...", flush=True)
+            subprocess.run([str(skse_loader)], cwd=str(args.skyrim_dir), check=False)
+            pid = skyrim_pid()
+            if pid is None:
+                print("ERROR: SkyrimSE.exe did not start.", file=sys.stderr)
+                return 2
+
+            if args.no_exit:
+                while True:
+                    if results_path.is_file():
+                        try:
+                            if json.loads(results_path.read_text(encoding="utf-8")).get("complete", False):
+                                break
+                        except (OSError, json.JSONDecodeError):
+                            pass
+                    if skyrim_pid() is None:
+                        break
+                    time.sleep(1.0)
+            else:
+                wait_for_exit(pid)
+
+            if not results_path.is_file():
+                print("ERROR: SkyrimSE.exe exited before writing test results!", file=sys.stderr)
+                overall_rc = 2
+                continue
+            data = json.loads(results_path.read_text(encoding="utf-8"))
+            if not data.get("complete", False):
+                print("WARNING: SkyrimSE.exe exited before completing all tests; showing partial results:")
+                print_report(data)
+                print_ied_diagnostics(test_log)
+                overall_rc = 2
+                continue
+            rc = print_report(data)
+            if shot_dir:
+                process_screenshots(shot_dir, test_log)
+            print_ied_diagnostics(test_log)
+            if rc != 0:
+                overall_rc = rc
+        finally:
+            if cfg_path.exists():
+                cfg_path.unlink()
+            if preset:
+                if orig_ini_bytes is not None:
+                    ied_ini.write_bytes(orig_ini_bytes)
+                if orig_user_cfg_bytes is not None:
+                    ied_user_cfg.write_bytes(orig_user_cfg_bytes)
+                elif ied_user_cfg.exists():
+                    ied_user_cfg.unlink()
+
+    return overall_rc
 
 if __name__ == "__main__":
     raise SystemExit(main())

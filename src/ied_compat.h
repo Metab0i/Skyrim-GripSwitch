@@ -267,12 +267,12 @@ namespace GripSwitch::IedCompat
 									effective = Placement::Default;
 								} else {
 									const auto raw = g_iedApi->GetPlacementHintForEquippedWeapon(a_refr, isLeft);
-									if (raw == Placement::Default || raw == Placement::None) {
+									if (raw == Placement::AtHip) {
+										// User placed this hand's 2H weapon at the hip in IED -> 1H Default (hip) for Weapon Styles.
+										effective = Placement::Default;
+									} else if (raw == Placement::Default || raw == Placement::None) {
 										// Back-sheathed gripped 2H weapon maps to 1H OnBack for Weapon Styles.
 										effective = Placement::OnBack;
-									} else if (raw == Placement::AtHip) {
-										// User overrode WeaponBack to hip (e.g. FSM) in IED -> 1H Default (hip).
-										effective = Placement::Default;
 									} else {
 										effective = raw;
 									}
@@ -364,6 +364,41 @@ namespace GripSwitch::IedCompat
 	inline bool IsDrawAnimIntegrationActive() noexcept
 	{
 		return HasIED() && HasOarIedce() && detail::g_query.isEnabled && detail::g_query.isEnabled();
+	}
+
+	inline PluginInterfaceIED::WeaponPlacementID GetWeaponPlacement(
+		RE::Actor* a_actor,
+		RE::TESObjectWEAP* a_weap,
+		bool a_isLeft = false) noexcept
+	{
+		using Placement = PluginInterfaceIED::WeaponPlacementID;
+		if (!detail::g_iedApi || !a_actor || !a_weap) {
+			return Placement::None;
+		}
+		if (a_actor->GetEquippedObject(a_isLeft) == a_weap) {
+			const auto raw = detail::g_iedApi->GetPlacementHintForEquippedWeapon(a_actor, a_isLeft);
+			if (raw != Placement::None) {
+				return raw;
+			}
+		}
+		// Fallback to the weapon's 2H gear node (e.g. during equip before slot commit).
+		// GearNodeID: 5=kTwoHanded, 6=kTwoHandedAxeMace, 17=kTwoHandedLeft, 18=kTwoHandedAxeMaceLeft.
+		const std::uint32_t primaryNode = a_isLeft
+			? (a_weap->IsTwoHandedSword() ? 17u : 18u)
+			: (a_weap->IsTwoHandedSword() ? 5u : 6u);
+		const auto hint = detail::g_iedApi->GetPlacementHintForGearNode(a_actor, primaryNode);
+		if (hint != Placement::None) {
+			return hint;
+		}
+		if (!a_weap->IsTwoHandedSword()) {
+			return detail::g_iedApi->GetPlacementHintForGearNode(a_actor, a_isLeft ? 17u : 5u);
+		}
+		return Placement::None;
+	}
+
+	inline bool IsWeaponAtHip(RE::Actor* a_actor, RE::TESObjectWEAP* a_weap, bool a_isLeft = false) noexcept
+	{
+		return GetWeaponPlacement(a_actor, a_weap, a_isLeft) == PluginInterfaceIED::WeaponPlacementID::AtHip;
 	}
 
 	inline std::string StatusSummary()

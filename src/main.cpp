@@ -1,11 +1,13 @@
 #include "PCH.h"
 #include "diagnostics.h"
 #include "ied_compat.h"
+#include "standalone_placement.h"
 #include "test_ipc.h"
 
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -294,13 +296,31 @@ namespace GripSwitch
 			return it != counts.end() ? it->second : 0;
 		}
 
-		RE::WEAPON_TYPE OneHandAnimType(RE::TESObjectWEAP* a_weap)
+		enum class PlacementMode { StandaloneBack, StandaloneHip, IedManaged };
+
+		PlacementMode GetPlacementMode() noexcept
 		{
-			return a_weap->IsTwoHandedSword()
-				? RE::WEAPON_TYPE::kOneHandSword
-				: (a_weap->HasKeywordString("WeapTypeWarhammer")
-					? RE::WEAPON_TYPE::kOneHandMace
-					: RE::WEAPON_TYPE::kOneHandAxe);
+			if (IedCompat::IsDrawAnimIntegrationActive()) {
+				return PlacementMode::IedManaged;
+			}
+			return Settings::Get().sheathOnHip ? PlacementMode::StandaloneHip : PlacementMode::StandaloneBack;
+		}
+
+		RE::WEAPON_TYPE OneHandAnimType(RE::TESObjectWEAP* a_weap, bool a_isLeft = false)
+		{
+			if (a_weap->IsTwoHandedSword()) {
+				return RE::WEAPON_TYPE::kOneHandSword;
+			}
+			// When IED places this 2H axe/warhammer at the opposite hip (FSM), use 1H sword anim
+			// type while 1H-gripped so draw/sheathe cross-draws from that hip (1hm_equip) instead
+			// of same-side 1H axe/mace hip animations.
+			if (GetPlacementMode() == PlacementMode::IedManaged &&
+				IedCompat::IsWeaponAtHip(RE::PlayerCharacter::GetSingleton(), a_weap, a_isLeft)) {
+				return RE::WEAPON_TYPE::kOneHandSword;
+			}
+			return a_weap->HasKeywordString("WeapTypeWarhammer")
+				? RE::WEAPON_TYPE::kOneHandMace
+				: RE::WEAPON_TYPE::kOneHandAxe;
 		}
 
 		bool IsSwitchableTwoHand(RE::TESObjectWEAP* a_weap)
@@ -410,7 +430,7 @@ namespace GripSwitch
 					}
 					if (a_changeAnim) {
 						savedAnim = weap->weaponData.animationType.get();
-						const auto oneHand = OneHandAnimType(weap);
+						const auto oneHand = OneHandAnimType(weap, a_right == g_slots.left);
 						if (savedAnim != oneHand) {
 							weap->weaponData.animationType = oneHand;
 							changedAnim = true;
@@ -475,189 +495,88 @@ namespace GripSwitch
 			return a_weap->IsTwoHandedSword() ? 0.70f : 0.65f;
 		}
 
-		const char* HipSheathNodeName(RE::TESObjectWEAP* a_weap)
-		{
-			if (!a_weap || a_weap->IsTwoHandedSword()) return "WeaponSword";
-			if (a_weap->HasKeywordString("WeapTypeWarhammer")) return "WeaponMace";
-			return "WeaponAxe";
-		}
-
-		const char* LeftHipSheathNodeName(RE::TESObjectWEAP* a_weap)
-		{
-			if (!a_weap || a_weap->IsTwoHandedSword()) return "WeaponSwordLeft";
-			if (a_weap->HasKeywordString("WeapTypeWarhammer")) return "WeaponMaceLeft";
-			return "WeaponAxeLeft";
-		}
-
-		RE::NiAVObject* FindEquippedWeaponPart(RE::Actor* a_player, RE::TESObjectWEAP* a_weap, bool a_isLeft)
-		{
-			if (!a_player || !a_weap) return nullptr;
-			auto* biped = a_player->GetBiped(false).get();
-			if (!biped) return nullptr;
-			if (a_isLeft) {
-				auto& obj = biped->objects[RE::BIPED_OBJECT::kShield];
-				if (obj.item == a_weap && obj.partClone) {
-					return obj.partClone.get();
-				}
-				return nullptr;
-			}
-			for (const auto slot : { RE::BIPED_OBJECT::kTwoHandMelee, RE::BIPED_OBJECT::kOneHandSword,
-									 RE::BIPED_OBJECT::kOneHandAxe, RE::BIPED_OBJECT::kOneHandMace }) {
-				auto& obj = biped->objects[slot];
-				if (obj.item == a_weap && obj.partClone) {
-					return obj.partClone.get();
-				}
-			}
-			return nullptr;
-		}
-
-		bool MoveSheathedWeaponNode(RE::Actor* a_player, RE::TESObjectWEAP* a_weap, bool a_toHip, bool a_isLeft = false)
-		{
-			if (!a_player || !a_weap || a_weap->IsBound()) return false;
-			auto* root3D = a_player->Get3D(false);
-			if (!root3D) return false;
-
-			auto* part = FindEquippedWeaponPart(a_player, a_weap, a_isLeft);
-			if (!part || !part->parent) return false;
-			const char* handNodeName = a_isLeft ? "SHIELD" : "WEAPON";
-			if (part->parent->name == handNodeName) return false;
-
-			const char* targetName = nullptr;
-			if (a_isLeft) {
-				if (a_toHip) {
-					targetName = LeftHipSheathNodeName(a_weap);
-				} else {
-					targetName = a_weap->IsTwoHandedSword() ? "WeaponBackLeft" : "WeaponBackAxeMaceLeft";
-					if (!root3D->GetObjectByName(targetName)) {
-						targetName = "WeaponBackLeft";
-					}
-				}
-			} else {
-				targetName = a_toHip ? HipSheathNodeName(a_weap) : "WeaponBack";
-			}
-			if (part->parent->name == targetName) return true;
-
-			auto* targetObj = root3D->GetObjectByName(targetName);
-			auto* targetNode = targetObj ? targetObj->AsNode() : nullptr;
-			if (!targetNode) return false;
-
-			RE::NiPointer<RE::NiAVObject> held{ part };
-			if (auto* oldParent = part->parent) {
-				oldParent->DetachChild(part);
-			}
-			targetNode->AttachChild(part, true);
-			RE::NiUpdateData updateData{};
-			targetNode->Update(updateData);
-			Diag::Trace("moved sheathed {} {:08X} '{}' to {}",
-				a_isLeft ? "left" : "right", a_weap->GetFormID(), a_weap->GetName(), targetName);
-			return true;
-		}
-
-		bool AttachHipWeaponToHand(RE::Actor* a_player, RE::TESObjectWEAP* a_weap, bool a_isLeft = false)
-		{
-			if (!a_player || !a_weap || a_weap->IsBound()) return false;
-			auto* root3D = a_player->Get3D(false);
-			if (!root3D) return false;
-
-			auto* part = FindEquippedWeaponPart(a_player, a_weap, a_isLeft);
-			if (!part || !part->parent) return false;
-			const auto& pName = part->parent->name;
-			const bool onHip = a_isLeft
-				? (pName == "WeaponSwordLeft" || pName == "WeaponAxeLeft" || pName == "WeaponMaceLeft")
-				: (pName == "WeaponSword" || pName == "WeaponAxe" || pName == "WeaponMace");
-			if (!onHip) {
-				return false;
-			}
-			const char* handNodeName = a_isLeft ? "SHIELD" : "WEAPON";
-			auto* handObj = root3D->GetObjectByName(handNodeName);
-			auto* handNode = handObj ? handObj->AsNode() : nullptr;
-			if (!handNode) return false;
-
-			RE::NiPointer<RE::NiAVObject> held{ part };
-			part->parent->DetachChild(part);
-			handNode->AttachChild(part, true);
-			RE::NiUpdateData updateData{};
-			handNode->Update(updateData);
-			Diag::Trace("attached hip-sheathed {} {:08X} '{}' to {}",
-				a_isLeft ? "left" : "right", a_weap->GetFormID(), a_weap->GetName(), handNodeName);
-			return true;
-		}
+		using StandalonePlacement::AttachHipWeaponToHand;
+		using StandalonePlacement::MoveSheathedWeaponNode;
 
 		bool IsHipSheatheActive() noexcept
 		{
-			return Settings::Get().sheathOnHip && !IedCompat::IsDrawAnimIntegrationActive();
+			return GetPlacementMode() == PlacementMode::StandaloneHip;
 		}
 
-		void TryMoveSheathedToHip(RE::FormID a_weapId, std::uint64_t a_seq, int a_retriesLeft)
+		bool HasTrackedRightPlacement(RE::FormID a_id)
 		{
-			if (g_sheathSeq.load() != a_seq || !IsHipSheatheActive()) return;
+			return g_tracked == a_id || (Settings::Get().rememberGrip && g_remembered1H.contains(a_id));
+		}
+
+		bool NeedsSheathPlacement(PlacementMode a_mode, bool a_isLeft)
+		{
+			if (a_mode == PlacementMode::IedManaged) {
+				// Without SDS's player 2H nodes, supply the left carrier that IED positions.
+				return a_isLeft && !IedCompat::HasSds2HLeftEnabled();
+			}
+			return a_isLeft || a_mode == PlacementMode::StandaloneHip;
+		}
+
+		std::atomic<std::uint64_t>& SheathSequence(bool a_isLeft)
+		{
+			return a_isLeft ? g_leftSheathSeq : g_sheathSeq;
+		}
+
+		void TryPlaceSheathedWeapon(RE::FormID a_id, bool a_isLeft, PlacementMode a_mode,
+			std::uint64_t a_seq, int a_retriesLeft)
+		{
+			if (SheathSequence(a_isLeft).load() != a_seq || GetPlacementMode() != a_mode) return;
+			if (a_isLeft ? g_leftTracked != a_id : !HasTrackedRightPlacement(a_id)) return;
 			auto* player = RE::PlayerCharacter::GetSingleton();
-			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_weapId);
-			if (!player || !weap || weap->IsBound() || player->GetEquippedObject(false) != weap) return;
-			const bool wantHip = (g_tracked == a_weapId) ||
-			                     (Settings::Get().rememberGrip && g_remembered1H.contains(a_weapId));
-			if (!wantHip) return;
+			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_id);
+			if (!player || !weap || weap->IsBound() || player->GetEquippedObject(a_isLeft) != weap) return;
 			const auto ws = player->AsActorState()->GetWeaponState();
-			if (ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kDrawing || ws == RE::WEAPON_STATE::kWantToDraw) {
-				return;
-			}
-			if (MoveSheathedWeaponNode(player, weap, true, false)) {
-				return;
-			}
+			if (ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kDrawing || ws == RE::WEAPON_STATE::kWantToDraw) return;
+			if (MoveSheathedWeaponNode(player, weap, a_mode == PlacementMode::StandaloneHip, a_isLeft)) return;
 			if (a_retriesLeft > 0) {
-				AddDelayedTask(10, [a_weapId, a_seq, next = a_retriesLeft - 1] {
-					TryMoveSheathedToHip(a_weapId, a_seq, next);
+				AddDelayedTask(10, [a_id, a_isLeft, a_mode, a_seq, next = a_retriesLeft - 1] {
+					TryPlaceSheathedWeapon(a_id, a_isLeft, a_mode, a_seq, next);
 				});
 			}
 		}
 
-		void ScheduleSheathToHip(RE::FormID a_weapId, int a_delayMs)
+		void ScheduleSheathPlacement(RE::FormID a_id, bool a_isLeft, int a_delayMs = 0)
 		{
-			const auto seq = ++g_sheathSeq;
-			if (!IsHipSheatheActive()) return;
-			if (a_delayMs <= 0) {
-				SKSE::GetTaskInterface()->AddTask([a_weapId, seq] {
-					TryMoveSheathedToHip(a_weapId, seq, 30);
-				});
+			const auto mode = GetPlacementMode();
+			const auto seq = ++SheathSequence(a_isLeft);
+			if (!NeedsSheathPlacement(mode, a_isLeft)) return;
+			auto place = [a_id, a_isLeft, mode, seq] { TryPlaceSheathedWeapon(a_id, a_isLeft, mode, seq, 30); };
+			if (a_delayMs > 0) {
+				AddDelayedTask(a_delayMs, std::move(place));
 			} else {
-				AddDelayedTask(a_delayMs, [a_weapId, seq] {
-					TryMoveSheathedToHip(a_weapId, seq, 30);
-				});
+				SKSE::GetTaskInterface()->AddTask(std::move(place));
 			}
 		}
 
-		void TryMoveLeftSheathedNode(RE::FormID a_weapId, bool a_toHip, std::uint64_t a_seq, int a_retriesLeft)
+		void RepairDrawAttachment(RE::Actor* a_actor, RE::TESObjectWEAP* a_weap, bool a_isLeft)
 		{
-			if (g_leftSheathSeq.load() != a_seq || g_leftTracked != a_weapId) return;
-			auto* player = RE::PlayerCharacter::GetSingleton();
-			auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_weapId);
-			if (!player || !weap || weap->IsBound() || player->GetEquippedObject(true) != weap) return;
-			const auto ws = player->AsActorState()->GetWeaponState();
-			if (ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kDrawing || ws == RE::WEAPON_STATE::kWantToDraw) {
-				return;
-			}
-			if (MoveSheathedWeaponNode(player, weap, a_toHip, true)) {
-				return;
-			}
-			if (a_retriesLeft > 0) {
-				AddDelayedTask(10, [a_weapId, a_toHip, a_seq, next = a_retriesLeft - 1] {
-					TryMoveLeftSheathedNode(a_weapId, a_toHip, a_seq, next);
-				});
+			// A left 2H can still be stranded on its carrier after the engine draw event.
+			// The repair only touches a model that hasn't reached the hand already.
+			if (a_isLeft || GetPlacementMode() != PlacementMode::IedManaged) {
+				AttachHipWeaponToHand(a_actor, a_weap, a_isLeft);
 			}
 		}
 
-		void ScheduleLeftSheathNode(RE::FormID a_weapId, bool a_toHip, int a_delayMs)
+		void ScheduleDrawAttachment(RE::FormID a_id, bool a_isLeft)
 		{
-			const auto seq = ++g_leftSheathSeq;
-			if (a_delayMs <= 0) {
-				SKSE::GetTaskInterface()->AddTask([a_weapId, a_toHip, seq] {
-					TryMoveLeftSheathedNode(a_weapId, a_toHip, seq, 30);
-				});
-			} else {
-				AddDelayedTask(a_delayMs, [a_weapId, a_toHip, seq] {
-					TryMoveLeftSheathedNode(a_weapId, a_toHip, seq, 30);
-				});
-			}
+			if (!a_isLeft && GetPlacementMode() == PlacementMode::IedManaged) return;
+			const auto seq = ++SheathSequence(a_isLeft);
+			SKSE::GetTaskInterface()->AddTask([a_id, a_isLeft, seq] {
+				if (SheathSequence(a_isLeft).load() != seq) return;
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_id);
+				if (player && weap && player->GetEquippedObject(a_isLeft) == weap) {
+					const auto state = player->AsActorState()->GetWeaponState();
+					if (state == RE::WEAPON_STATE::kDrawn || state == RE::WEAPON_STATE::kDrawing) {
+						RepairDrawAttachment(player, weap, a_isLeft);
+					}
+				}
+			});
 		}
 
 		bool HasMismatchedGripStateMachine(RE::Actor* a_player, std::int32_t a_desiredMode)
@@ -793,7 +712,10 @@ namespace GripSwitch
 					} else if (a_weaponOnly) {
 						if (name.find("hm_equip") != std::string::npos ||
 							name.find("hw_equip") != std::string::npos ||
-							name.find("hc_equip") != std::string::npos) {
+							name.find("hc_equip") != std::string::npos ||
+							name.find("axe_equip") != std::string::npos ||
+							name.find("mac_equip") != std::string::npos ||
+							name.find("dag_equip") != std::string::npos) {
 							return true;
 						}
 					} else if (name.find("equip") != std::string::npos) {
@@ -806,6 +728,7 @@ namespace GripSwitch
 
 
 		std::atomic<std::uint64_t> g_suppressMoveStartUntilMs{ 0 };
+		std::atomic<std::uint64_t> g_pendingSheatheUntilMs{ 0 };
 
 		void ScheduleLocomotionRefresh(RE::FormID a_weapId, bool a_expectOneHand, int a_delayMs = 50, bool a_allowDrawing = false)
 		{
@@ -989,8 +912,9 @@ namespace GripSwitch
 			a_player->SetGraphVariableInt("iRightHandType", oneHandInt);
 			a_player->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
 			if (g_leftTracked == a_weap->GetFormID() && a_player->GetEquippedObject(true) == a_weap) {
-				a_player->SetGraphVariableInt("iLeftHandType", oneHandInt);
-				a_player->SetGraphVariableInt("iLeftHandEquipped", oneHandInt);
+				const auto leftType = static_cast<std::int32_t>(OneHandAnimType(a_weap, true));
+				a_player->SetGraphVariableInt("iLeftHandType", leftType);
+				a_player->SetGraphVariableInt("iLeftHandEquipped", leftType);
 			}
 			if (a_notify && ws == RE::WEAPON_STATE::kDrawn) {
 				a_player->NotifyAnimationGraph("GripSwitchTo1H");
@@ -1081,7 +1005,9 @@ namespace GripSwitch
 						a_player->SetGraphVariableInt("iLeftHandType", twoHand);
 						a_player->SetGraphVariableInt("iLeftHandEquipped", twoHand);
 					}
-					MoveSheathedWeaponNode(a_player, prevWeap, false);
+					if (GetPlacementMode() != PlacementMode::IedManaged) {
+						MoveSheathedWeaponNode(a_player, prevWeap, false);
+					}
 				} else if (!rightNow) {
 					a_player->SetGraphVariableInt("iRightHandType", 0);
 					a_player->SetGraphVariableInt("iRightHandEquipped", 0);
@@ -1155,7 +1081,9 @@ namespace GripSwitch
 				const bool sheathed = ws == RE::WEAPON_STATE::kSheathed ||
 				                      ws == RE::WEAPON_STATE::kWantToSheathe ||
 				                      ws == RE::WEAPON_STATE::kSheathing;
-				MoveSheathedWeaponNode(player, weap, false);
+				if (GetPlacementMode() != PlacementMode::IedManaged) {
+					MoveSheathedWeaponNode(player, weap, false);
+				}
 				if (!sheathed) {
 					player->NotifyAnimationGraph("GripSwitchTo2H");
 					AddDelayedTask(200, [id] {
@@ -1302,8 +1230,9 @@ namespace GripSwitch
 				a_player->SetGraphVariableInt("iLeftHandType", 0);
 				a_player->SetGraphVariableInt("iLeftHandEquipped", 0);
 			} else if (hasSameFormLeft) {
-				a_player->SetGraphVariableInt("iLeftHandType", oneHandInt);
-				a_player->SetGraphVariableInt("iLeftHandEquipped", oneHandInt);
+				const auto leftType = static_cast<std::int32_t>(OneHandAnimType(weap, true));
+				a_player->SetGraphVariableInt("iLeftHandType", leftType);
+				a_player->SetGraphVariableInt("iLeftHandEquipped", leftType);
 			}
 			if (a_notify && !sheathed) {
 				a_player->NotifyAnimationGraph("GripSwitchTo1H");
@@ -1660,7 +1589,7 @@ namespace GripSwitch
 				} else if (auto* lw = leftObj->As<RE::TESObjectWEAP>()) {
 					out.objId = lw->GetFormID();
 					out.expectedLt = IsSwitchableTwoHand(lw)
-						? static_cast<std::int32_t>(OneHandAnimType(lw))
+						? static_cast<std::int32_t>(OneHandAnimType(lw, true))
 						: static_cast<std::int32_t>(lw->weaponData.animationType.get());
 					out.useLeftSlot = true;
 				}
@@ -1752,6 +1681,169 @@ namespace GripSwitch
 			Diag::Trace("auto-grip: deferred {:08X} '{}' while sheathed for left-hand '{}'",
 				a_rightWeap->GetFormID(), a_rightWeap->GetName(), a_leftName ? a_leftName : "?");
 		}
+
+		using PlayerNotifyAnimGraphFn = bool (*)(RE::IAnimationGraphManagerHolder*, const RE::BSFixedString&);
+		PlayerNotifyAnimGraphFn g_playerNotifyAnimGraph{};
+
+		namespace StandaloneBackDraw
+		{
+			void ScheduleDirectEquipRestore(RE::FormID bdId)
+			{
+				const auto bdSeq = ++g_backDrawSeq;
+				auto safetyFallback = std::make_shared<std::function<void(int)>>();
+				*safetyFallback = [bdId, bdSeq, safetyFallback](int unpausedTicksLeft) {
+					if (g_backDrawSeq.load(std::memory_order_acquire) != bdSeq || g_tracked != bdId ||
+					    g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) == 0) {
+						return;
+					}
+					if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) {
+						AddDelayedTask(50, [safetyFallback, unpausedTicksLeft] { (*safetyFallback)(unpausedTicksLeft); });
+						return;
+					}
+					if (unpausedTicksLeft > 0) {
+						AddDelayedTask(50, [safetyFallback, next = unpausedTicksLeft - 1] { (*safetyFallback)(next); });
+						return;
+					}
+					auto* p = RE::PlayerCharacter::GetSingleton();
+					auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(bdId);
+					if (!p || !w || p->GetEquippedObject(false) != w) return;
+					if (HasActiveEquipClip(p, true)) {
+						AddDelayedTask(40, [safetyFallback] { (*safetyFallback)(0); });
+						return;
+					}
+					g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
+					ReassertOneHandGraph(p, w, true);
+					Diag::Trace("back-draw: direct-equip safety fallback restored 1H for {:08X} '{}'",
+						bdId, w->GetName());
+				};
+				AddDelayedTask(50, [safetyFallback] { (*safetyFallback)(30); });
+			}
+
+			void ScheduleRestore(RE::FormID a_id, std::string a_tag, int a_initialDelayMs, bool a_setModeNow)
+			{
+				const auto bdSeq = ++g_backDrawSeq;
+				const auto syncSeq = g_autoRevertSeq.load(std::memory_order_acquire);
+				if (a_setModeNow) {
+					if (auto* p = RE::PlayerCharacter::GetSingleton()) {
+						// Set mode=1 so newly entering GS_* locomotion/idle wrappers pick state 1,
+						// while keeping iRightHandType=2H until the 2H equip clip finishes blending
+						// out (prevents Weap_Equip_MSG from cutting into 1HM_Equip/Mac_Equip at t=0).
+						p->SetGraphVariableInt("iGripSwitchMode", 1);
+					}
+				}
+				auto restoreAfterEquip = std::make_shared<std::function<void(int)>>();
+				*restoreAfterEquip = [a_id, bdSeq, syncSeq, a_tag = std::move(a_tag), restoreAfterEquip](int waitLeft) {
+					if (g_backDrawSeq.load(std::memory_order_acquire) != bdSeq ||
+						g_autoRevertSeq.load(std::memory_order_acquire) != syncSeq) {
+						return;
+					}
+					if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) {
+						AddDelayedTask(30, [restoreAfterEquip, waitLeft] { (*restoreAfterEquip)(waitLeft); });
+						return;
+					}
+					auto* p = RE::PlayerCharacter::GetSingleton();
+					auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_id);
+					if (!p || !w || g_tracked != a_id || p->GetEquippedObject(false) != w) {
+						return;
+					}
+					if (p->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kDrawn) {
+						return;
+					}
+					if ((HasActiveEquipClip(p, true) || !IsWeaponAttachedToHand(p, w)) && waitLeft > 0) {
+						AddDelayedTask(25, [restoreAfterEquip, waitLeft] { (*restoreAfterEquip)(waitLeft - 1); });
+						return;
+					}
+					g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
+					const auto oneHandInt = static_cast<std::int32_t>(OneHandAnimType(w));
+					p->SetGraphVariableInt("iGripSwitchMode", 1);
+					p->SetGraphVariableInt("iRightHandType", oneHandInt);
+					p->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
+					Diag::Trace("back-draw: restored 1H graph vars ({}) after {} (waitRem={})",
+						oneHandInt, a_tag, waitLeft);
+					auto syncGrip = std::make_shared<std::function<void(int)>>();
+					*syncGrip = [a_id, syncSeq, syncGrip](int retriesLeft) {
+						if (GetPlacementMode() != PlacementMode::StandaloneBack ||
+							g_autoRevertSeq.load(std::memory_order_acquire) != syncSeq) {
+							return;
+						}
+						auto* pl = RE::PlayerCharacter::GetSingleton();
+						auto* wp = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_id);
+						if (!pl || !wp || g_tracked != a_id || pl->GetEquippedObject(false) != wp) {
+							return;
+						}
+						if (pl->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kDrawn) {
+							return;
+						}
+						ReassertOneHandGraph(pl, wp, false);
+						if (!HasMismatchedGripStateMachine(pl, 1)) {
+							ScheduleLocomotionRefresh(a_id, true, 180);
+							return;
+						}
+						pl->NotifyAnimationGraph("GripSwitchTo1H");
+						Diag::Trace("back-draw: synced GS_* state machine to 1H (rem={})", retriesLeft);
+						if (retriesLeft > 0) {
+							// Re-check past the 0.15s blend to catch wrappers activated mid-blend.
+							AddDelayedTask(200, [syncGrip, retriesLeft] { (*syncGrip)(retriesLeft - 1); });
+						}
+					};
+					(*syncGrip)(10);
+				};
+				if (a_initialDelayMs <= 0) {
+					SKSE::GetTaskInterface()->AddTask([restoreAfterEquip] { (*restoreAfterEquip)(100); });
+				} else {
+					AddDelayedTask(a_initialDelayMs, [restoreAfterEquip] { (*restoreAfterEquip)(100); });
+				}
+			}
+
+			std::optional<bool> TryNotify(RE::IAnimationGraphManagerHolder* a_this, const RE::BSFixedString& a_eventName)
+			{
+				if (GetPlacementMode() != PlacementMode::StandaloneBack || !g_tracked) {
+					return std::nullopt;
+				}
+				const bool isSheatheEvt = (a_eventName == "Unequip" || a_eventName == "Unequip_NoSound");
+				const bool isDrawEvt = (a_eventName == "WeapEquip");
+				if (isSheatheEvt || isDrawEvt) {
+					auto* player = RE::PlayerCharacter::GetSingleton();
+					auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
+					const auto ws = player ? player->AsActorState()->GetWeaponState() : RE::WEAPON_STATE::kSheathed;
+					const bool validState = isSheatheEvt
+						? ((ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kWantToSheathe) &&
+							!HasActiveEquipClip(player, false, true))
+						: (ws == RE::WEAPON_STATE::kSheathed || ws == RE::WEAPON_STATE::kWantToDraw);
+					if (player && weap && player->GetEquippedObject(false) == weap && validState) {
+						const auto cached2H = g_trackedTwoHandType.load(std::memory_order_acquire);
+						const auto twoHand = (cached2H == 5 || cached2H == 6)
+							? cached2H
+							: static_cast<std::int32_t>(weap->weaponData.animationType.get());
+						const auto weapId = weap->GetFormID();
+						++g_backDrawSeq;
+						g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 2500, std::memory_order_release);
+						player->SetGraphVariableInt("iGripSwitchMode", 0);
+						player->SetGraphVariableInt("iRightHandType", twoHand);
+						player->SetGraphVariableInt("iRightHandEquipped", twoHand);
+						Diag::Trace("{}: set 2H graph vars ({}) before '{}'",
+							isSheatheEvt ? "back-sheathe" : "back-draw", twoHand, a_eventName.c_str());
+						const bool ok = g_playerNotifyAnimGraph(a_this, a_eventName);
+						AddDelayedTask(100, [weapId, expectedUnchanged = ws] {
+							if (GetPlacementMode() != PlacementMode::StandaloneBack || g_tracked != weapId) return;
+							auto* p = RE::PlayerCharacter::GetSingleton();
+							auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weapId);
+							if (p && w && p->GetEquippedObject(false) == w &&
+								p->AsActorState()->GetWeaponState() == expectedUnchanged) {
+								g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
+								const auto oneHandInt = static_cast<std::int32_t>(OneHandAnimType(w));
+								p->SetGraphVariableInt("iGripSwitchMode", 1);
+								p->SetGraphVariableInt("iRightHandType", oneHandInt);
+								p->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
+							}
+						});
+						return ok;
+					}
+				}
+				return std::nullopt;
+			}
+		}
+
 
 		void OnObject(RE::ActorEquipManager* a_manager, RE::Actor* a_actor, RE::TESBoundObject* a_object,
 			RE::ExtraDataList* a_extra, std::uint32_t a_count, const RE::BGSEquipSlot* a_slot,
@@ -1939,9 +2031,10 @@ namespace GripSwitch
 						const bool sheathed = ws == RE::WEAPON_STATE::kSheathed ||
 						                      ws == RE::WEAPON_STATE::kWantToSheathe ||
 						                      ws == RE::WEAPON_STATE::kSheathing;
-						const bool pendingBackDraw = !IsHipSheatheActive() &&
-						                             !IsWeaponAttachedToHand(a_actor, rightWeap);
-						if (!IedCompat::IsDrawAnimIntegrationActive() && (sheathed || pendingBackDraw) && !rightWeap->IsBound()) {
+						const auto placement = GetPlacementMode();
+						const bool deferForDraw = sheathed ||
+							(placement == PlacementMode::StandaloneBack && !IsWeaponAttachedToHand(a_actor, rightWeap));
+						if (placement != PlacementMode::IedManaged && deferForDraw && !rightWeap->IsBound()) {
 							ArmDeferredAutoGrip(a_actor, rightWeap, a_object->GetName());
 						} else {
 							g_armed = rightWeap->GetFormID();
@@ -1949,7 +2042,7 @@ namespace GripSwitch
 							EnterOneHandedGrip(a_actor, true, a_object->As<RE::TESObjectWEAP>() == nullptr);
 							if (sheathed) {
 								if (IsHipSheatheActive()) {
-									ScheduleSheathToHip(rightWeap->GetFormID(), 0);
+									ScheduleSheathPlacement(rightWeap->GetFormID(), false);
 								}
 							} else {
 								ScheduleLocomotionRefresh(rightWeap->GetFormID(), true, 40, true);
@@ -1986,7 +2079,7 @@ namespace GripSwitch
 							g_trackedTwoHandType.store(static_cast<std::int32_t>(weap->weaponData.animationType.get()), std::memory_order_release);
 							g_swingSpeedScale.store(OneHandSpeedScale(weap), std::memory_order_release);
 							const auto ws = a_actor->AsActorState()->GetWeaponState();
-							directBackDraw = !IsHipSheatheActive() && !IedCompat::IsDrawAnimIntegrationActive() &&
+							directBackDraw = GetPlacementMode() == PlacementMode::StandaloneBack &&
 								(ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kDrawing || ws == RE::WEAPON_STATE::kWantToDraw);
 							if (directBackDraw) {
 								auto* ui = RE::UI::GetSingleton();
@@ -2057,7 +2150,7 @@ namespace GripSwitch
 			if (leftTwoHandWeap) {
 				if (a_actor->GetEquippedObject(true) == leftTwoHandWeap) {
 					g_leftTracked = leftTwoHandWeap->GetFormID();
-					const auto leftOneHand = static_cast<std::int32_t>(OneHandAnimType(leftTwoHandWeap));
+					const auto leftOneHand = static_cast<std::int32_t>(OneHandAnimType(leftTwoHandWeap, true));
 					g_leftOarOneHandType.store(static_cast<std::int8_t>(leftOneHand), std::memory_order_release);
 					g_leftSwingSpeedScale.store(OneHandSpeedScale(leftTwoHandWeap), std::memory_order_release);
 					a_actor->SetGraphVariableInt("iLeftHandType", leftOneHand);
@@ -2065,7 +2158,7 @@ namespace GripSwitch
 					const auto lws = a_actor->AsActorState()->GetWeaponState();
 					if (!leftTwoHandWeap->IsBound() &&
 						(lws == RE::WEAPON_STATE::kSheathed || lws == RE::WEAPON_STATE::kWantToSheathe || lws == RE::WEAPON_STATE::kSheathing)) {
-						ScheduleLeftSheathNode(leftTwoHandWeap->GetFormID(), IsHipSheatheActive(), 0);
+						ScheduleSheathPlacement(leftTwoHandWeap->GetFormID(), true);
 					}
 					Diag::Trace("equipped 2H {:08X} '{}' in LEFT hand (1H type={}, speedScale={:.3f}, ws={})",
 						leftTwoHandWeap->GetFormID(), leftTwoHandWeap->GetName(), leftOneHand,
@@ -2101,38 +2194,10 @@ namespace GripSwitch
 					if (!directBackDraw) {
 						a_actor->SetGraphVariableInt("iGripSwitchMode", 1);
 						if (!directOneHandWeap->IsBound()) {
-							ScheduleSheathToHip(directOneHandWeap->GetFormID(), 0);
+							ScheduleSheathPlacement(directOneHandWeap->GetFormID(), false);
 						}
 					} else {
-						const auto bdId = directOneHandWeap->GetFormID();
-						const auto bdSeq = ++g_backDrawSeq;
-						auto safetyFallback = std::make_shared<std::function<void(int)>>();
-						*safetyFallback = [bdId, bdSeq, safetyFallback](int unpausedTicksLeft) {
-							if (g_backDrawSeq.load(std::memory_order_acquire) != bdSeq || g_tracked != bdId ||
-							    g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) == 0) {
-								return;
-							}
-							if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) {
-								AddDelayedTask(50, [safetyFallback, unpausedTicksLeft] { (*safetyFallback)(unpausedTicksLeft); });
-								return;
-							}
-							if (unpausedTicksLeft > 0) {
-								AddDelayedTask(50, [safetyFallback, next = unpausedTicksLeft - 1] { (*safetyFallback)(next); });
-								return;
-							}
-							auto* p = RE::PlayerCharacter::GetSingleton();
-							auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(bdId);
-							if (!p || !w || p->GetEquippedObject(false) != w) return;
-							if (HasActiveEquipClip(p, true)) {
-								AddDelayedTask(40, [safetyFallback] { (*safetyFallback)(0); });
-								return;
-							}
-							g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
-							ReassertOneHandGraph(p, w, true);
-							Diag::Trace("back-draw: direct-equip safety fallback restored 1H for {:08X} '{}'",
-								bdId, w->GetName());
-						};
-						AddDelayedTask(50, [safetyFallback] { (*safetyFallback)(30); });
+						StandaloneBackDraw::ScheduleDirectEquipRestore(directOneHandWeap->GetFormID());
 					}
 					Diag::Trace("equipped {} 1H weapon {:08X} '{}' directly in 1H grip (type={})",
 						directAutoSwitched ? "auto-grip" : "remembered",
@@ -2199,7 +2264,7 @@ namespace GripSwitch
 					a_weapId, weap->GetName(), a_source);
 			} else {
 				if (ws == RE::WEAPON_STATE::kDrawn) {
-					AttachHipWeaponToHand(player, weap);
+					RepairDrawAttachment(player, weap, false);
 				}
 				if (ws != RE::WEAPON_STATE::kDrawn || !IsWeaponAttachedToHand(player, weap)) {
 					if (a_retriesLeft > 0) {
@@ -2240,7 +2305,7 @@ namespace GripSwitch
 				return;
 			}
 			if (ws == RE::WEAPON_STATE::kDrawn) {
-				AttachHipWeaponToHand(player, weap);
+				RepairDrawAttachment(player, weap, false);
 			}
 			if (ws != RE::WEAPON_STATE::kDrawn || !IsWeaponAttachedToHand(player, weap)) {
 				if (a_retriesLeft > 0) {
@@ -2254,6 +2319,24 @@ namespace GripSwitch
 			std::int32_t curMode = 0;
 			player->GetGraphVariableInt("iGripSwitchMode", curMode);
 			ReassertOneHandGraph(player, weap, curMode != 1);
+		}
+
+		void DispatchQueuedSheathe(RE::FormID a_id, bool a_isLeft, std::uint64_t a_until)
+		{
+			if (g_pendingSheatheUntilMs.load(std::memory_order_acquire) != a_until || ::GetTickCount64() >= a_until) return;
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* equipped = player ? player->GetEquippedObject(a_isLeft) : nullptr;
+			if (!equipped || equipped->GetFormID() != a_id) return;
+			const auto ws = player->AsActorState()->GetWeaponState();
+			if (ws == RE::WEAPON_STATE::kSheathed || ws == RE::WEAPON_STATE::kSheathing) return;
+			if (ws != RE::WEAPON_STATE::kDrawn || HasActiveEquipClip(player, false, true)) {
+				AddDelayedTask(25, [a_id, a_isLeft, a_until] { DispatchQueuedSheathe(a_id, a_isLeft, a_until); });
+				return;
+			}
+			if (g_pendingSheatheUntilMs.compare_exchange_strong(a_until, 0, std::memory_order_acq_rel)) {
+				Diag::Trace("rapid-sheathe: dispatching queued sheathe");
+				player->DrawWeaponMagicHands(false);
+			}
 		}
 
 		class DrawAnimSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
@@ -2282,22 +2365,15 @@ namespace GripSwitch
 				if (!player) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
+				if (isSheathe) {
+					g_pendingSheatheUntilMs.store(0, std::memory_order_release);
+				}
 				if (g_leftTracked) {
 					const auto leftId = g_leftTracked;
 					if (isSheathe) {
-						if (auto* lweap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(leftId);
-							lweap && !lweap->IsBound() && player->GetEquippedObject(true) == lweap) {
-							ScheduleLeftSheathNode(leftId, IsHipSheatheActive(), 0);
-						}
+						ScheduleSheathPlacement(leftId, true);
 					} else if (isDraw) {
-						++g_leftSheathSeq;
-						SKSE::GetTaskInterface()->AddTask([leftId] {
-							auto* p = RE::PlayerCharacter::GetSingleton();
-							auto* lw = RE::TESForm::LookupByID<RE::TESObjectWEAP>(leftId);
-							if (p && lw && p->GetEquippedObject(true) == lw) {
-								AttachHipWeaponToHand(p, lw, true);
-							}
-						});
+						ScheduleDrawAttachment(leftId, true);
 					}
 				}
 				auto* rightObj = player->GetEquippedObject(false);
@@ -2358,7 +2434,7 @@ namespace GripSwitch
 						});
 					} else if (g_tracked == id || (Settings::Get().rememberGrip && g_remembered1H.contains(id))) {
 						if (IsHipSheatheActive()) {
-							ScheduleSheathToHip(id, 0);
+							ScheduleSheathPlacement(id, false);
 						} else if (g_tracked == id) {
 							// 2H back-sheathe finished; restore 1H graph vars while sheathed so the next draw
 							// runs in 1H mode (preserving shield, magic, torch, and moving-draw animations).
@@ -2421,112 +2497,34 @@ namespace GripSwitch
 						AddDelayedTask(a_initialDelayMs, [tryApply] { (*tryApply)(75); });
 					}
 				};
-				auto scheduleBackDrawRestore = [](RE::FormID a_id, std::string a_tag, int a_initialDelayMs, bool a_setModeNow) {
-					const auto bdSeq = ++g_backDrawSeq;
-					const auto syncSeq = g_autoRevertSeq.load(std::memory_order_acquire);
-					if (a_setModeNow) {
-						if (auto* p = RE::PlayerCharacter::GetSingleton()) {
-							// Set mode=1 so newly entering GS_* locomotion/idle wrappers pick state 1,
-							// while keeping iRightHandType=2H until the 2H equip clip finishes blending
-							// out (prevents Weap_Equip_MSG from cutting into 1HM_Equip/Mac_Equip at t=0).
-							p->SetGraphVariableInt("iGripSwitchMode", 1);
-						}
-					}
-					auto restoreAfterEquip = std::make_shared<std::function<void(int)>>();
-					*restoreAfterEquip = [a_id, bdSeq, syncSeq, a_tag = std::move(a_tag), restoreAfterEquip](int waitLeft) {
-						if (g_backDrawSeq.load(std::memory_order_acquire) != bdSeq ||
-							g_autoRevertSeq.load(std::memory_order_acquire) != syncSeq) {
-							return;
-						}
-						if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) {
-							AddDelayedTask(30, [restoreAfterEquip, waitLeft] { (*restoreAfterEquip)(waitLeft); });
-							return;
-						}
-						auto* p = RE::PlayerCharacter::GetSingleton();
-						auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_id);
-						if (!p || !w || g_tracked != a_id || p->GetEquippedObject(false) != w) {
-							return;
-						}
-						if (p->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kDrawn) {
-							return;
-						}
-						if ((HasActiveEquipClip(p, true) || !IsWeaponAttachedToHand(p, w)) && waitLeft > 0) {
-							AddDelayedTask(25, [restoreAfterEquip, waitLeft] { (*restoreAfterEquip)(waitLeft - 1); });
-							return;
-						}
-						g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
-						const auto oneHandInt = static_cast<std::int32_t>(OneHandAnimType(w));
-						p->SetGraphVariableInt("iGripSwitchMode", 1);
-						p->SetGraphVariableInt("iRightHandType", oneHandInt);
-						p->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
-						Diag::Trace("back-draw: restored 1H graph vars ({}) after {} (waitRem={})",
-							oneHandInt, a_tag, waitLeft);
-						auto syncGrip = std::make_shared<std::function<void(int)>>();
-						*syncGrip = [a_id, syncSeq, syncGrip](int retriesLeft) {
-							if (g_autoRevertSeq.load(std::memory_order_acquire) != syncSeq) {
-								return;
-							}
-							auto* pl = RE::PlayerCharacter::GetSingleton();
-							auto* wp = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_id);
-							if (!pl || !wp || g_tracked != a_id || pl->GetEquippedObject(false) != wp) {
-								return;
-							}
-							if (pl->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kDrawn) {
-								return;
-							}
-							ReassertOneHandGraph(pl, wp, false);
-							if (!HasMismatchedGripStateMachine(pl, 1)) {
-								ScheduleLocomotionRefresh(a_id, true, 180);
-								return;
-							}
-							pl->NotifyAnimationGraph("GripSwitchTo1H");
-							Diag::Trace("back-draw: synced GS_* state machine to 1H (rem={})", retriesLeft);
-							if (retriesLeft > 0) {
-								// Re-check past the 0.15s blend to catch wrappers activated mid-blend.
-								AddDelayedTask(200, [syncGrip, retriesLeft] { (*syncGrip)(retriesLeft - 1); });
-							}
-						};
-						(*syncGrip)(10);
-					};
-					if (a_initialDelayMs <= 0) {
-						SKSE::GetTaskInterface()->AddTask([restoreAfterEquip] { (*restoreAfterEquip)(100); });
-					} else {
-						AddDelayedTask(a_initialDelayMs, [restoreAfterEquip] { (*restoreAfterEquip)(100); });
-					}
-				};
 				if (isDrawOut) {
+					const bool firePendingSheathe =
+						g_pendingSheatheUntilMs.load(std::memory_order_acquire) > ::GetTickCount64();
 					if (g_deferredAutoGrip.load(std::memory_order_acquire) && g_armed.load() == id && g_tracked == 0) {
 						const auto defSeq = g_deferredAutoGripSeq.load(std::memory_order_acquire);
 						scheduleDeferredAutoGripApply(id, defSeq, 0, a_event->tag.c_str());
 						return RE::BSEventNotifyControl::kContinue;
 					}
-					if (g_tracked == id && !IsHipSheatheActive() &&
+					if (!firePendingSheathe && g_tracked == id && GetPlacementMode() == PlacementMode::StandaloneBack &&
 						g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) != 0) {
-						scheduleBackDrawRestore(id, std::string(a_event->tag.c_str()), 0, true);
-					} else if (IsSwitchableTwoHand(weap) &&
+						StandaloneBackDraw::ScheduleRestore(id, std::string(a_event->tag.c_str()), 0, true);
+					} else if (!firePendingSheathe && IsSwitchableTwoHand(weap) &&
 						g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) == 0) {
 						ScheduleLocomotionRefresh(id, g_tracked == id, 40);
 					}
 					return RE::BSEventNotifyControl::kContinue;
 				}
-				++g_sheathSeq;
-				SKSE::GetTaskInterface()->AddTask([id] {
-					auto* p = RE::PlayerCharacter::GetSingleton();
-					auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
-					if (p && w && p->GetEquippedObject(false) == w) {
-						AttachHipWeaponToHand(p, w);
-					}
-				});
+				ScheduleDrawAttachment(id, false);
 				if (g_tracked == id) {
 					const auto allowUntil = g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire);
-					if (IsHipSheatheActive() || allowUntil == 0) {
+					if (GetPlacementMode() != PlacementMode::StandaloneBack || allowUntil == 0) {
 						const auto seq = ++g_rememberSeq;
 						AddDelayedTask(40, [id, seq] { TryReassertOnDraw(id, seq, 60); });
 					} else {
 						if (allowUntil == (std::numeric_limits<std::uint64_t>::max)()) {
 							g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 2500, std::memory_order_release);
 						}
-						scheduleBackDrawRestore(id, "weaponDraw", 100, false);
+						StandaloneBackDraw::ScheduleRestore(id, "weaponDraw", 100, false);
 					}
 				} else if (g_deferredAutoGrip.load(std::memory_order_acquire) && g_armed.load() == id && g_tracked == 0) {
 					const auto defSeq = g_deferredAutoGripSeq.load(std::memory_order_acquire);
@@ -2604,9 +2602,10 @@ namespace GripSwitch
 						const bool sheathed = ws == RE::WEAPON_STATE::kSheathed ||
 						                      ws == RE::WEAPON_STATE::kWantToSheathe ||
 						                      ws == RE::WEAPON_STATE::kSheathing;
-						const bool pendingBackDraw = !IsHipSheatheActive() &&
-						                             !IsWeaponAttachedToHand(a_actor, rightWeap);
-						if (!IedCompat::IsDrawAnimIntegrationActive() && (sheathed || pendingBackDraw) && !rightWeap->IsBound()) {
+						const auto placement = GetPlacementMode();
+						const bool deferForDraw = sheathed ||
+							(placement == PlacementMode::StandaloneBack && !IsWeaponAttachedToHand(a_actor, rightWeap));
+						if (placement != PlacementMode::IedManaged && deferForDraw && !rightWeap->IsBound()) {
 							ArmDeferredAutoGrip(a_actor, rightWeap, a_spell->GetName());
 							protectTracked = rightWeap;
 						} else {
@@ -2615,7 +2614,7 @@ namespace GripSwitch
 							EnterOneHandedGrip(a_actor, true);
 							if (sheathed) {
 								if (IsHipSheatheActive()) {
-									ScheduleSheathToHip(rightWeap->GetFormID(), 0);
+									ScheduleSheathPlacement(rightWeap->GetFormID(), false);
 								}
 							} else {
 								ScheduleLocomotionRefresh(rightWeap->GetFormID(), true, 40, true);
@@ -2972,7 +2971,7 @@ namespace GripSwitch
 							scopedLeftWeap = lweap;
 							savedLeftAnimType = lweap->weaponData.animationType.get();
 							savedLeftSlot = lweap->GetEquipSlot();
-							lweap->weaponData.animationType = OneHandAnimType(lweap);
+							lweap->weaponData.animationType = OneHandAnimType(lweap, true);
 							lweap->SetEquipSlot(g_slots.left);
 						}
 					}
@@ -3004,14 +3003,15 @@ namespace GripSwitch
 				SKSE::log::info("hooked AttackBlockHandler::ProcessButton (slot 0x{:X}, player-only 1H block)", idx);
 			}
 		}
-		using PlayerNotifyAnimGraphFn = bool (*)(RE::IAnimationGraphManagerHolder*, const RE::BSFixedString&);
-		PlayerNotifyAnimGraphFn g_playerNotifyAnimGraph{};
 
 		bool OnPlayerNotifyAnimationGraph(RE::IAnimationGraphManagerHolder* a_this, const RE::BSFixedString& a_eventName)
 		{
 			if (a_eventName == "MoveStart" &&
 				::GetTickCount64() < g_suppressMoveStartUntilMs.load(std::memory_order_acquire)) {
 				return false;
+			}
+			if (a_eventName == "WeapEquip" || a_eventName == "WeapSoloEquip") {
+				g_pendingSheatheUntilMs.store(0, std::memory_order_release);
 			}
 			if ((g_tracked || g_leftTracked) && a_eventName == "WeapSoloEquip" && !g_inRangedEquip) {
 				if (g_inLeftUnequip) {
@@ -3033,47 +3033,28 @@ namespace GripSwitch
 				Diag::Trace("redirected 'WeapSoloEquip' -> 'WeapOutLeftReplaceForceEquip'");
 				return g_playerNotifyAnimGraph(a_this, kLeftForceEquip);
 			}
-			if (!IsHipSheatheActive() && !IedCompat::IsDrawAnimIntegrationActive() && g_tracked) {
-				const bool isSheatheEvt = (a_eventName == "Unequip" || a_eventName == "Unequip_NoSound");
-				const bool isDrawEvt = (a_eventName == "WeapEquip");
-				if (isSheatheEvt || isDrawEvt) {
-					auto* player = RE::PlayerCharacter::GetSingleton();
-					auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
-					const auto ws = player ? player->AsActorState()->GetWeaponState() : RE::WEAPON_STATE::kSheathed;
-					const bool validState = isSheatheEvt
-						? ((ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kWantToSheathe) &&
-							!HasActiveEquipClip(player, false, true))
-						: (ws == RE::WEAPON_STATE::kSheathed || ws == RE::WEAPON_STATE::kWantToDraw);
-					if (player && weap && player->GetEquippedObject(false) == weap && validState) {
-						const auto cached2H = g_trackedTwoHandType.load(std::memory_order_acquire);
-						const auto twoHand = (cached2H == 5 || cached2H == 6)
-							? cached2H
-							: static_cast<std::int32_t>(weap->weaponData.animationType.get());
-						const auto weapId = weap->GetFormID();
-						++g_backDrawSeq;
-						g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 2500, std::memory_order_release);
-						player->SetGraphVariableInt("iGripSwitchMode", 0);
-						player->SetGraphVariableInt("iRightHandType", twoHand);
-						player->SetGraphVariableInt("iRightHandEquipped", twoHand);
-						Diag::Trace("{}: set 2H graph vars ({}) before '{}'",
-							isSheatheEvt ? "back-sheathe" : "back-draw", twoHand, a_eventName.c_str());
-						const bool ok = g_playerNotifyAnimGraph(a_this, a_eventName);
-						AddDelayedTask(100, [weapId, expectedUnchanged = ws] {
-							if (g_tracked != weapId) return;
-							auto* p = RE::PlayerCharacter::GetSingleton();
-							auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weapId);
-							if (p && w && p->GetEquippedObject(false) == w &&
-								p->AsActorState()->GetWeaponState() == expectedUnchanged) {
-								g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
-								const auto oneHandInt = static_cast<std::int32_t>(OneHandAnimType(w));
-								p->SetGraphVariableInt("iGripSwitchMode", 1);
-								p->SetGraphVariableInt("iRightHandType", oneHandInt);
-								p->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
-							}
-						});
-						return ok;
+			if (a_eventName == "Unequip" || a_eventName == "Unequip_NoSound") {
+				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+					const auto ws = player->AsActorState()->GetWeaponState();
+					if ((ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kDrawing ||
+						 ws == RE::WEAPON_STATE::kWantToSheathe) &&
+						HasActiveEquipClip(player, false, true)) {
+						auto* right = player->GetEquippedObject(false);
+						auto* held = right ? right : player->GetEquippedObject(true);
+						if (held) {
+							const auto until = ::GetTickCount64() + 1500;
+							g_pendingSheatheUntilMs.store(until, std::memory_order_release);
+							AddDelayedTask(25, [id = held->GetFormID(), left = !right, until] {
+								DispatchQueuedSheathe(id, left, until);
+							});
+							Diag::Trace("rapid-sheathe: queued '{}' while equip clip still active (ws={})",
+								a_eventName.c_str(), static_cast<int>(ws));
+						}
 					}
 				}
+			}
+			if (const auto result = StandaloneBackDraw::TryNotify(a_this, a_eventName)) {
+				return *result;
 			}
 			return g_playerNotifyAnimGraph(a_this, a_eventName);
 		}
@@ -3182,7 +3163,7 @@ namespace GripSwitch
 		{
 			auto oneHandType = g_oarOneHandType.load(std::memory_order_acquire);
 			if (oneHandType == 0 && g_deferredAutoGrip.load(std::memory_order_acquire) &&
-				IedCompat::IsDrawAnimIntegrationActive()) {
+				GetPlacementMode() == PlacementMode::IedManaged) {
 				if (const auto armedId = g_armed.load(std::memory_order_acquire)) {
 					if (auto* armedWeap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(armedId)) {
 						oneHandType = static_cast<std::int8_t>(OneHandAnimType(armedWeap));
@@ -3205,7 +3186,7 @@ namespace GripSwitch
 						const bool isLeft = reinterpret_cast<GetBoolFn>(boolVtbl[11])(boolComp);
 						if (!isLeft && oneHandType != 0) {
 							const auto ws = player->AsActorState()->GetWeaponState();
-							const bool allow2HSheathe = !IsHipSheatheActive() && !IedCompat::IsDrawAnimIntegrationActive() &&
+							const bool allow2HSheathe = GetPlacementMode() == PlacementMode::StandaloneBack &&
 								(::GetTickCount64() < g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) ||
 								 ws == RE::WEAPON_STATE::kWantToSheathe || ws == RE::WEAPON_STATE::kSheathing);
 							if (!allow2HSheathe) {
@@ -3368,7 +3349,7 @@ namespace GripSwitch
 			if (!g_armed) {
 				if (a_event->equipped && Settings::Get().rememberGrip && g_remembered1H.contains(a_event->baseObject)) {
 					ScheduleRememberedGrip(a_event->baseObject, 60, "equip");
-					ScheduleSheathToHip(a_event->baseObject, 80);
+					ScheduleSheathPlacement(a_event->baseObject, false, 80);
 				}
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -3517,6 +3498,53 @@ namespace GripSwitch
 		g_remembered1H.clear();
 	}
 
+	void RefreshSheathedPlacement(PlacementMode a_previous)
+	{
+		const auto mode = GetPlacementMode();
+		if (mode == a_previous) return;
+		const auto rightSeq = ++g_sheathSeq;
+		const auto leftSeq = ++g_leftSheathSeq;
+		++g_backDrawSeq;
+		const bool pendingBackDraw = g_allowTwoHandDrawUntilMs.exchange(0, std::memory_order_acq_rel) != 0;
+		const bool syncTypes = pendingBackDraw || mode == PlacementMode::IedManaged || a_previous == PlacementMode::IedManaged;
+		// Release legacy hip attachments once on handoff; do not reposition IED-owned gear otherwise.
+		const bool moveNodes = mode != PlacementMode::IedManaged || a_previous == PlacementMode::StandaloneHip;
+		SKSE::GetTaskInterface()->AddTask([mode, rightSeq, leftSeq, syncTypes, moveNodes] {
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (!player || GetPlacementMode() != mode) return;
+			const auto ws = player->AsActorState()->GetWeaponState();
+			const bool sheathed = ws == RE::WEAPON_STATE::kSheathed;
+			for (const bool isLeft : { false, true }) {
+				auto* obj = player->GetEquippedObject(isLeft);
+				auto* weap = obj ? obj->As<RE::TESObjectWEAP>() : nullptr;
+				if (!weap) continue;
+				const auto id = weap->GetFormID();
+				const bool tracked = id == (isLeft ? g_leftTracked : g_tracked);
+				if (syncTypes && tracked) {
+					const auto type = static_cast<std::int8_t>(OneHandAnimType(weap, isLeft));
+					if (isLeft) {
+						g_leftOarOneHandType.store(type, std::memory_order_release);
+						player->SetGraphVariableInt("iLeftHandType", type);
+						player->SetGraphVariableInt("iLeftHandEquipped", type);
+					} else {
+						g_oarOneHandType.store(type, std::memory_order_release);
+						if (sheathed) {
+							player->SetGraphVariableInt("iGripSwitchMode", 1);
+							player->SetGraphVariableInt("iRightHandType", type);
+							player->SetGraphVariableInt("iRightHandEquipped", type);
+						} else {
+							TryReassertOnDraw(id, ++g_rememberSeq, 60);
+						}
+					}
+				}
+				if (moveNodes && sheathed && (isLeft ? tracked : HasTrackedRightPlacement(id)) &&
+					SheathSequence(isLeft).load() == (isLeft ? leftSeq : rightSeq)) {
+					MoveSheathedWeaponNode(player, weap, mode == PlacementMode::StandaloneHip, isLeft);
+				}
+			}
+		});
+	}
+
 	namespace UI
 	{
 		SKSEMenuFramework::Model::InputEvent* g_menuInputEvent{ nullptr };
@@ -3609,35 +3637,8 @@ namespace GripSwitch
 			if (ImGuiMCP::Checkbox("Allow 2H weapons in left hand / dual-wield", &settings.allowLeftHand2H)) {
 				settings.Save();
 			}
-			auto applySheathedNodeMode = [](bool a_toHip) {
-				++g_sheathSeq;
-				++g_leftSheathSeq;
-				SKSE::GetTaskInterface()->AddTask([a_toHip] {
-					auto* player = RE::PlayerCharacter::GetSingleton();
-					if (!player || player->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kSheathed) {
-						return;
-					}
-					if (auto* rightObj = player->GetEquippedObject(false)) {
-						if (auto* weap = rightObj->As<RE::TESObjectWEAP>(); weap && !weap->IsBound()) {
-							const auto id = weap->GetFormID();
-							const bool inOneHand = (g_tracked == id) ||
-							                       (Settings::Get().rememberGrip && g_remembered1H.contains(id));
-							if (inOneHand) {
-								MoveSheathedWeaponNode(player, weap, a_toHip, false);
-							}
-						}
-					}
-					if (g_leftTracked) {
-						if (auto* lweap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_leftTracked);
-							lweap && !lweap->IsBound() && player->GetEquippedObject(true) == lweap) {
-							MoveSheathedWeaponNode(player, lweap, a_toHip, true);
-						}
-					}
-				});
-			};
-
-			const bool iedManaged = IedCompat::IsDrawAnimIntegrationActive();
-			if (iedManaged) {
+			const auto previousPlacement = GetPlacementMode();
+			if (previousPlacement == PlacementMode::IedManaged) {
 				bool hipDisabled = false;
 				ImGuiMCP::BeginDisabled(true);
 				ImGuiMCP::Checkbox("Sheathe 1H grip on hip (managed by IED)", &hipDisabled);
@@ -3651,11 +3652,12 @@ namespace GripSwitch
 					"  Uncheck 'IED / Weapon Styles integration' below to use GripSwitch's built-in hip toggle.");
 			} else if (ImGuiMCP::Checkbox("Sheathe 1H grip on hip", &settings.sheathOnHip)) {
 				settings.Save();
-				applySheathedNodeMode(settings.sheathOnHip);
+				RefreshSheathedPlacement(previousPlacement);
 			}
+			const auto previousIntegrationPlacement = GetPlacementMode();
 			if (ImGuiMCP::Checkbox("IED / Weapon Styles integration", &settings.iedIntegration)) {
 				settings.Save();
-				applySheathedNodeMode(IsHipSheatheActive());
+				RefreshSheathedPlacement(previousIntegrationPlacement);
 			}
 			ImGuiMCP::TextDisabled("Detected: %s", IedCompat::StatusSummary().c_str());
 			if (ImGuiMCP::Checkbox("Debug logging (F4 dumps state)", &settings.debugLogging)) {
@@ -3773,13 +3775,13 @@ namespace GripSwitch
 					}
 					if (player->GetEquippedObject(true) == lweap && IsSwitchableTwoHand(lweap)) {
 						g_leftTracked = leftId;
-						const auto leftOneHand = static_cast<std::int32_t>(OneHandAnimType(lweap));
+						const auto leftOneHand = static_cast<std::int32_t>(OneHandAnimType(lweap, true));
 						g_leftOarOneHandType.store(static_cast<std::int8_t>(leftOneHand), std::memory_order_release);
 						g_leftSwingSpeedScale.store(OneHandSpeedScale(lweap), std::memory_order_release);
 						player->SetGraphVariableInt("iLeftHandType", leftOneHand);
 						player->SetGraphVariableInt("iLeftHandEquipped", leftOneHand);
 						if (!lweap->IsBound() && player->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kSheathed) {
-							ScheduleLeftSheathNode(leftId, IsHipSheatheActive(), 0);
+							ScheduleSheathPlacement(leftId, true);
 						}
 						Diag::Trace("restored left-hand 2H after load for {:08X} '{}' (1H type={})",
 							leftId, lweap->GetName(), leftOneHand);
@@ -3804,12 +3806,14 @@ namespace GripSwitch
 		case GripSwitchIPC::kSetSettings:
 			if (a_message->data && a_message->dataLen == sizeof(GripSwitchIPC::TestSettings)) {
 				const auto* s = static_cast<const GripSwitchIPC::TestSettings*>(a_message->data);
+				const auto previousPlacement = GetPlacementMode();
 				auto& cfg = Settings::Get();
 				cfg.rememberGrip = s->rememberGrip;
 				cfg.autoGripSwitch = s->autoGripSwitch;
 				cfg.sheathOnHip = s->sheathOnHip;
 				cfg.allowLeftHand2H = s->allowLeftHand2H;
 				cfg.iedIntegration = s->iedIntegration;
+				RefreshSheathedPlacement(previousPlacement);
 			}
 			break;
 		case GripSwitchIPC::kQueryState:
@@ -3834,7 +3838,7 @@ namespace GripSwitch
 				st->sdsDetected = IedCompat::HasSDS();
 				st->sds2HLeftEnabled = IedCompat::HasSds2HLeftEnabled();
 				st->oarIedceHooked = IedCompat::HasOarIedce();
-				st->iedDrawAnimActive = IedCompat::IsDrawAnimIntegrationActive();
+				st->iedDrawAnimActive = GetPlacementMode() == PlacementMode::IedManaged;
 			}
 			break;
 		case GripSwitchIPC::kClearRemembered:
@@ -3854,30 +3858,9 @@ namespace GripSwitch
 			break;
 		case GripSwitchIPC::kToggleSheathOnHip:
 			if (a_message->data && a_message->dataLen == sizeof(bool)) {
-				const bool toHip = *static_cast<const bool*>(a_message->data);
-				Settings::Get().sheathOnHip = toHip;
-				const bool effectiveHip = IsHipSheatheActive();
-				++g_sheathSeq;
-				++g_leftSheathSeq;
-				auto* player = RE::PlayerCharacter::GetSingleton();
-				if (player && player->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kSheathed) {
-					if (auto* rightObj = player->GetEquippedObject(false)) {
-						if (auto* weap = rightObj->As<RE::TESObjectWEAP>(); weap && !weap->IsBound()) {
-							const auto id = weap->GetFormID();
-							const bool inOneHand = (g_tracked == id) ||
-							                       (Settings::Get().rememberGrip && g_remembered1H.contains(id));
-							if (inOneHand) {
-								MoveSheathedWeaponNode(player, weap, effectiveHip, false);
-							}
-						}
-					}
-					if (g_leftTracked) {
-						if (auto* lweap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_leftTracked);
-							lweap && !lweap->IsBound() && player->GetEquippedObject(true) == lweap) {
-							MoveSheathedWeaponNode(player, lweap, effectiveHip, true);
-						}
-					}
-				}
+				const auto previousPlacement = GetPlacementMode();
+				Settings::Get().sheathOnHip = *static_cast<const bool*>(a_message->data);
+				RefreshSheathedPlacement(previousPlacement);
 			}
 			break;
 		default:

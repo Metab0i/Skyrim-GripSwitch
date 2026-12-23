@@ -1,34 +1,700 @@
 {
-	"data": {
-		"flags": 0,
-		"pdata": {
-			"WeaponBack": {
-				"f": {
-					"flags": 0,
-					"parent_flags": 0,
-					"target": "MOV WeaponBackDefault"
-				},
-				"m": {
-					"flags": 0,
-					"parent_flags": 0,
-					"target": "MOV WeaponBackDefault"
-				}
-			},
-			"WeaponBackAxeMace": {
-				"f": {
-					"flags": 0,
-					"parent_flags": 0,
-					"target": "MOV WeaponBackAxeMaceDefault"
-				},
-				"m": {
-					"flags": 0,
-					"parent_flags": 0,
-					"target": "MOV WeaponBackAxeMaceDefault"
-				}
-			}
-		}
-	},
-	"desc": "Restores equipped two-handed swords, battleaxes, and warhammers to default back placement (WeaponBackDefault / WeaponBackAxeMaceDefault).",
-	"flags": 0,
-	"version": 2
+  "data": {
+    "data": {
+      "CME WeaponBackDefault": {
+        "f": {
+          "flags": 0,
+          "offsets": {
+            "data": [
+              {
+                "desc": "Heavy Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441298,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -3.5,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Light Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441299,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Clothing",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441320,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              }
+            ],
+            "version": 3
+          },
+          "override_flags": 0,
+          "xfrmflags": 0
+        },
+        "m": {
+          "flags": 0,
+          "offsets": {
+            "data": [
+              {
+                "desc": "Heavy Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441298,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -3.5,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Light Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441299,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Clothing",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441320,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              }
+            ],
+            "version": 3
+          },
+          "override_flags": 0,
+          "xfrmflags": 0
+        }
+      },
+      "CME WeaponBackAxeMaceDefault": {
+        "f": {
+          "flags": 0,
+          "offsets": {
+            "data": [
+              {
+                "desc": "Heavy Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441298,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -3.5,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Light Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441299,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Clothing",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441320,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              }
+            ],
+            "version": 3
+          },
+          "override_flags": 0,
+          "xfrmflags": 0
+        },
+        "m": {
+          "flags": 0,
+          "offsets": {
+            "data": [
+              {
+                "desc": "Heavy Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441298,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -3.5,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Light Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441299,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Clothing",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441320,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              }
+            ],
+            "version": 3
+          },
+          "override_flags": 0,
+          "xfrmflags": 0
+        }
+      },
+      "CME WeaponBackLeft": {
+        "f": {
+          "flags": 0,
+          "offsets": {
+            "data": [
+              {
+                "desc": "Heavy Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441298,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -3.5,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Light Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441299,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Clothing",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441320,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              }
+            ],
+            "version": 3
+          },
+          "override_flags": 0,
+          "xfrmflags": 0
+        },
+        "m": {
+          "flags": 0,
+          "offsets": {
+            "data": [
+              {
+                "desc": "Heavy Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441298,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -3.5,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Light Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441299,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Clothing",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441320,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              }
+            ],
+            "version": 3
+          },
+          "override_flags": 0,
+          "xfrmflags": 0
+        }
+      },
+      "CME WeaponBackAxeMaceLeft": {
+        "f": {
+          "flags": 0,
+          "offsets": {
+            "data": [
+              {
+                "desc": "Heavy Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441298,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -3.5,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Light Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441299,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Clothing",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441320,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              }
+            ],
+            "version": 3
+          },
+          "override_flags": 0,
+          "xfrmflags": 0
+        },
+        "m": {
+          "flags": 0,
+          "offsets": {
+            "data": [
+              {
+                "desc": "Heavy Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441298,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -3.5,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Light Armor",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441299,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              },
+              {
+                "desc": "Clothing",
+                "flags": 0,
+                "matches": {
+                  "data": [
+                    {
+                      "flags": 130,
+                      "kw": {
+                        "id": 441320,
+                        "plugin": "Skyrim.esm"
+                      }
+                    }
+                  ],
+                  "version": 2
+                },
+                "offset_flags": 0,
+                "pos": [
+                  0,
+                  -2.4,
+                  0
+                ],
+                "xfrmflags": 0
+              }
+            ],
+            "version": 3
+          },
+          "override_flags": 0,
+          "xfrmflags": 0
+        }
+      }
+    },
+    "flags": 0,
+    "pdata": {
+      "WeaponBack": {
+        "f": {
+          "flags": 0,
+          "parent_flags": 0,
+          "target": "MOV WeaponBackDefault"
+        },
+        "m": {
+          "flags": 0,
+          "parent_flags": 0,
+          "target": "MOV WeaponBackDefault"
+        }
+      },
+      "WeaponBackAxeMace": {
+        "f": {
+          "flags": 0,
+          "parent_flags": 0,
+          "target": "MOV WeaponBackAxeMaceDefault"
+        },
+        "m": {
+          "flags": 0,
+          "parent_flags": 0,
+          "target": "MOV WeaponBackAxeMaceDefault"
+        }
+      },
+      "WeaponBackLeft": {
+        "f": {
+          "flags": 0,
+          "parent_flags": 0,
+          "target": "MOV WeaponBackLeft"
+        },
+        "m": {
+          "flags": 0,
+          "parent_flags": 0,
+          "target": "MOV WeaponBackLeft"
+        }
+      },
+      "WeaponBackAxeMaceLeft": {
+        "f": {
+          "flags": 0,
+          "parent_flags": 0,
+          "target": "MOV WeaponBackAxeMaceLeft"
+        },
+        "m": {
+          "flags": 0,
+          "parent_flags": 0,
+          "target": "MOV WeaponBackAxeMaceLeft"
+        }
+      }
+    }
+  },
+  "desc": "Restores equipped two-handed weapons to default back placement with armor-aware distance offsets (Heavy Armor, Light Armor, Clothing).",
+  "flags": 0,
+  "version": 2
 }

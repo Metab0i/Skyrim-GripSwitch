@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(GripSwitch VERSION 2.1.4 LANGUAGES CXX)
+project(GripSwitch VERSION 2.1.5 LANGUAGES CXX)
 
 include(FetchContent)
 
@@ -36,6 +36,8 @@ add_commonlibsse_plugin(${PROJECT_NAME}
 		src/diagnostics.h
 		src/ied_compat.h
 		src/main.cpp
+		src/standalone_placement.cpp
+		src/standalone_placement.h
 		src/test_ipc.h
 )
 
