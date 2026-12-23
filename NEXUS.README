@@ -56,6 +56,8 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [/list]
 
 [size=4][b]Installation[/b][/size]
+If you customized SimpleDualSheath.ini, back it up before installing. GripSwitch’s bundled config replaces that file when it wins the conflict; keep your custom settings by merging only the [b]2HSword[/b] and [b]2HAxe[/b] sections into your own config.
+
 [list=1]
 [*]Install with Vortex or Mod Organizer 2 (or extract into [font=Courier New]Data/[/font]). This installs the SKSE plugin, the Nemesis behavior patch, and the IED presets under [font=Courier New]Data/SKSE/Plugins/IED/Profiles/[/font] (harmless if IED is not installed).
 [*]Run [b]Nemesis[/b] (or Pandora), check [b]GripSwitch[/b], update engine, and launch behavior engine.
@@ -63,16 +65,23 @@ SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows playe
 [/list]
 
 [size=4][b]Immersive Sheathing Setup (Optional)[/b][/size]
+Install these mods and their prerequisites (including Open Animation Replacer):
+[list]
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/50049]Simple Dual Sheath[/url]
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/62001]Immersive Equipment Displays[/url]
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/85085]Weapon Styles - Draw-Sheathe animations for IED[/url]
+[*][url=https://www.nexusmods.com/skyrimspecialedition/mods/191990]Open Animation Replacer - IED Conditions - OAR 3.x Update[/url]
+[/list]
+GripSwitch bundles the player’s left-hand 2H settings. Let GripSwitch win the SimpleDualSheath.ini conflict. Back up any customized SDS settings first.
+
 [list=1]
-[*]Install [url=https://www.nexusmods.com/skyrimspecialedition/mods/50049][b]Simple Dual Sheath[/b][/url], [url=https://www.nexusmods.com/skyrimspecialedition/mods/62001][b]Immersive Equipment Displays[/b][/url], [url=https://www.nexusmods.com/skyrimspecialedition/mods/85085][b]Weapon Styles - Draw-Sheathe animations for IED[/b][/url], and [url=https://www.nexusmods.com/skyrimspecialedition/mods/191990][b]Open Animation Replacer - IED Conditions - OAR 3.x Update[/b][/url] (plus their own prerequisites such as Open Animation Replacer).
-[*]In [font=Courier New]Data/SKSE/Plugins/SimpleDualSheath.ini[/font], enable left-hand 2H back sheathing by setting [font=Courier New]Flags=Player[/font] and [font=Courier New]SheathNode=WeaponBackLeft[/font] under [font=Courier New][2HSword][/font], and [font=Courier New]Flags=Player[/font] and [font=Courier New]SheathNode=WeaponBackAxeMaceLeft[/font] under [font=Courier New][2HAxe][/font].
-[*]Launch Skyrim, press [b]Backspace[/b] to open IED, and make sure [b]View -> Display manager[/b] is checked:
-[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.0/media/ied_step1_display_manager.jpg[/img]
-[*]In [b]Display manager - Equipment[/b], select [b]Global -> Player[/b], open the [b]Preset[/b] dropdown, and pick [b]GripSwitch - 2hw Back[/b] (back) or [b]GripSwitch - 2hw Hips[/b] (hip):
-[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.0/media/ied_step2_select_preset.jpg[/img]
-[*]Click [b]Merge[/b] to apply the preset:
-[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.0/media/ied_step3_merge_preset.jpg[/img]
-[*]In the IED top bar, enable [b]View -> Gear positioning[/b], select [b]Global -> Player[/b], pick the matching preset ([b]GripSwitch - 2hw Hips[/b] for hip or [b]GripSwitch - 2hw Back[/b] to revert to back) from the [b]Preset[/b] dropdown, and click [b]Merge[/b]. Display manager controls unequipped/favorited displays; Gear positioning moves equipped 2H weapons so Weapon Styles and GripSwitch draw and sheathe them from the matching position.
+[*]Press [b]Backspace[/b], then open [b]View → Display manager → Global → Player[/b]. Choose [b]GripSwitch - 2hw Back[/b] or [b]GripSwitch - 2hw Hips[/b] under [b]Preset[/b] and click [b]Merge[/b]. This controls favorited weapon displays.
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_1.jpg[/img]
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_2.jpg[/img]
+[*]Open [b]View → Gear positioning[/b]. In [b]Gear nodes → Global → Player[/b], choose the same preset and click [b]Merge[/b]. This controls where equipped weapons draw from and sheathe to.
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_3.jpg[/img]
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_4.jpg[/img]
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_5.jpg[/img]
 [*]Optional: to revert to GripSwitch's built-in hip toggle instead of IED, uncheck [b]IED / Weapon Styles integration[/b] ([font=Courier New]bIedIntegration = false[/font]) in SKSE Menu Framework or [font=Courier New]GripSwitch.ini[/font].
 [/list]
 
