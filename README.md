@@ -54,7 +54,7 @@ Optional soft integration with **Simple Dual Sheath**, **Immersive Equipment Dis
 ## Installation
 
 1. Install **Address Library for SKSE Plugins**.
-2. Install the release archive with Vortex or Mod Organizer 2 (or extract into `Data/`). This installs `Data/SKSE/Plugins/GripSwitch.dll`, the Nemesis patch under `Data/Nemesis_Engine/mod/gripswitch/`, and the IED Slot presets under `Data/SKSE/Plugins/IED/Profiles/Slot/` (harmless if IED is not installed).
+2. Install the release archive with Vortex or Mod Organizer 2 (or extract into `Data/`). The archive includes `GripSwitch.dll`, the Nemesis patch, and both **GripSwitch - 2hw Back** and **GripSwitch - 2hw Hips** presets for IED’s **Display manager** and **Gear positioning**. The presets appear when IED is installed, but are not applied automatically.
 3. Run **Nemesis** (or Pandora), check **GripSwitch**, update engine, and launch behavior engine.
 4. Launch Skyrim through SKSE. If `Data/SKSE/Plugins/GripSwitch.ini` does not exist yet, it is automatically generated on first launch with default settings (and updated automatically whenever you change settings in SKSE Menu Framework):
 

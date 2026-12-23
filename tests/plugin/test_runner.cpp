@@ -6062,6 +6062,87 @@ namespace GripSwitchTests
 				ClearAllTestFavs();
 			} });
 
+			suite.push_back({ "50_ied_greatsword_hip_parity", [=](TestContext& t) {
+				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll") || !InspectIedScene().hipPresetActive) {
+					SKSE::log::info("skipping 50_ied_greatsword_hip_parity: IED Hips preset not active");
+					return;
+				}
+				EnsureExtraTestItems();
+				struct BladePose
+				{
+					bool visible{ false };
+					RE::NiPoint3 center;
+					RE::NiTransform transform;
+				};
+				auto capture = [&](const std::string& label, const char* nodeName) {
+					BladePose pose;
+					RunOnGameThread([&] {
+						auto* player = RE::PlayerCharacter::GetSingleton();
+						auto* root = player ? player->Get3D(false) : nullptr;
+						if (!root) return;
+						auto* pelvis = root->GetObjectByName("NPC Pelvis [Pelv]");
+						auto* mount = root->GetObjectByName(nodeName);
+						if (!pelvis || !mount) return;
+						auto findBlade = [](auto&& recurse, RE::NiAVObject* object) -> RE::NiAVObject* {
+							if (!object || object->GetAppCulled() || object->name == "Scb" || object->name == "ScbLeft") return nullptr;
+							if (object->AsGeometry()) return object;
+							if (auto* node = object->AsNode()) {
+								for (auto& child : node->GetChildren()) {
+									if (auto* blade = recurse(recurse, child.get())) return blade;
+								}
+							}
+							return nullptr;
+						};
+						if (auto* blade = findBlade(findBlade, mount)) {
+							const auto invPelvis = pelvis->world.Invert();
+							pose = { true, invPelvis * blade->worldBound.center, invPelvis * blade->world };
+						}
+					});
+					t.Check(pose.visible, label + ": no visible greatsword geometry on " + nodeName);
+					CaptureCaseViews(label);
+					return pose;
+				};
+				for (const auto primary : { kIronWarhammer, kIronBattleaxe }) {
+					const std::string label = primary == kIronWarhammer ? "parity_wh" : "parity_ba";
+					ClearAllTestFavs();
+					ResetPlayerClean();
+					SetSettings(true, true, false, true, true);
+					SetItemFavorite(primary, true);
+					SetItemFavorite(kIronGreatsword, true);
+					EquipItemAndWait(primary, kBothHandsSlot);
+					SleepMs(650);
+					const auto favorite = capture(label + "_fav", "OBJECT R WeaponBackLeft");
+					EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
+					SleepMs(650);
+					const auto equipped = capture(label + "_equipped", "WeaponBackLeft");
+					if (favorite.visible && equipped.visible) {
+						const float distance = (favorite.center - equipped.center).Length();
+						float rotationDelta = 0.0f;
+						for (int row = 0; row < 3; ++row) {
+							for (int col = 0; col < 3; ++col) {
+								rotationDelta = std::max(rotationDelta, std::abs(favorite.transform.rotate.entry[row][col] - equipped.transform.rotate.entry[row][col]));
+							}
+						}
+						const float scaleDelta = std::abs(favorite.transform.scale - equipped.transform.scale);
+						SKSE::log::info("HIP_PARITY {} position={:.4f} rotation={:.4f} scale={:.4f}", label, distance, rotationDelta, scaleDelta);
+						t.Check(distance < 0.25f && rotationDelta < 0.01f && scaleDelta < 0.01f,
+							label + ": favorited blade no longer matches equipped blade (position delta " + std::to_string(distance) + ")");
+					}
+					EquipItemAndWait(primary == kIronWarhammer ? kIronBattleaxe : kIronWarhammer, kLeftHandSlot);
+					SleepMs(650);
+					const auto shared = capture(label + "_shared", "OBJECT R WeaponBackLeft");
+					const auto scene = InspectIedScene();
+					t.Check(CountAt(scene, { "WeaponBackAxeMaceLeft" }) == 1, label + ": missing equipped axe/hammer on right hip: " + FormatScene(scene));
+					CheckNoSheathOverlap(t, label + "_shared", scene);
+					if (shared.visible && equipped.visible) {
+						const float distance = (shared.center - equipped.center).Length();
+						SKSE::log::info("HIP_PARITY {}_shared clearance={:.4f}", label, distance);
+						t.Check(distance >= 4.5f, label + ": no greatsword clearance on shared hip");
+					}
+				}
+				ClearAllTestFavs();
+			} });
+
 			suite.push_back({ "51_ied_hip_regressions", [=](TestContext& t) {
 				if (!GetModuleHandleA("ImmersiveEquipmentDisplays.dll")) {
 					SKSE::log::info("skipping 51_ied_hip_regressions: IED not loaded");
