@@ -29,38 +29,42 @@ v2.1.0
 - Added optional integration with Immersive Equipment Displays, Simple Dual Sheath, Weapon Styles, and the OAR 3.x IED Conditions update.
 - Bundled IED presets for back and hip sheathing with matching draw animations.
 
- v1.1.0
+v2.0.7
 
-- NPC-safe (zero base-form mutation): No longer modifies TESObjectWEAP records, so NPCs wielding the same weapon are completely unaffected.
-- Custom 1H OAR animations: Hooks Open Animation Replacer's IsEquippedType condition strictly for the player, keeping modded 1H idles, attacks, and dodges active in 1H grip.
-- Preserved 2H swing speed: Matches the weapon's original two-handed swing tempo in 1H grip via a player-only ActorValueOwner::GetActorValue hook (no save bake; respects perks, shouts, and enchantments).
-- Hip sheathing in 1H grip: Physical two-handed weapons sheathe to the hip while in 1H grip and return to the back in 2H grip.
-- Per-weapon remembered grip: Physical two-handed weapons keep their 1H grip across unequip and re-equip (e.g. swapping to a bow or shield). Bound weapons are excluded and always summon in 2H grip.
-- Spell unequip fix: Prevented unequipping a spell from resetting the behavior graph back to 2H and locking out attacks while in 1H grip.
+- Added left-hand and dual-wield support for physical two-handed swords, battleaxes, and warhammers, including two copies of the same weapon.
+- Added the `bAllowLeftHand2H` setting in GripSwitch.ini and SKSE Menu Framework, enabled by default. Left-hand 2H state persists across save reloads.
+- Preserved two-handed swing speed for standing and directional power attacks in 1H grip and dual wield.
+- Deferred sheathed auto-grip until draw completes to prevent duplicate hits on moving attacks after reverting to 2H.
+- Fixed rapid dual-spell equips being dropped or leaving a weapon model stuck in hand.
+- Fixed a crash when replacing identical dual-wielded 2H weapons with spells, and incorrect draw animations when switching back.
+- Fixed incorrect draw animations, brief T-poses, and stale movement stances after equipment swaps, including swaps to bows and crossbows.
+- Changed the behavior patch to use directional grip events. Re-run Nemesis or Pandora when updating from v1.3.x.
+- Removed dead code and added condition-based test waits plus smoke, rerun-failed, and fail-fast options.
 
+v1.3.8
 
-v1.1.1
-
-- Fixed blocking in 1H grip with an empty left hand: Restored blocking and bashing for both physical and bound two-handed weapons when the left hand is empty, via a player-only AttackBlockHandler::ProcessButton hook (zero persistent weapon mutation, zero NPC impact).
-- Fixed bound 2H sheathe-dispel bug: Fixed an intermittent race when sheathing a bound two-handed weapon in 1H grip that could prevent dispel and leave the character stuck in a sheathing state (unable to jump).
-
-
-v1.1.2
-
-- Fixed dual-wielding with a 2H weapon in 1H grip: Suppressed Skyrim's InventoryMenu right-hand auto-restore after equipping an off-hand weapon or spell, and scoped 1H weapon metadata during left-hand equips so equipping an off-hand weapon no longer unequips the right-hand weapon or drops the off-hand weapon.
-
-
-v1.1.3:
- - Fixed attack/block lockout when switching back to 2H grip while wielding an off-hand weapon.
- - Fixed moving 2H swings repeatedly restarting instead of committing (removed manual weaponSpeedMult graph overwrites; engine now computes graph speed cleanly from the player-only kWeaponSpeedMult hook).
+- Locomotion torch auto-grip: Fixed equipping a torch while running with a drawn 2H weapon getting stuck in the vanilla 2H hold animation until movement stopped.
+- Locomotion 2H re-equip: Fixed stripping a 1H-mode 2H weapon + off-hand item and re-equipping a 2H weapon while moving playing a 1H locomotion animation until movement stopped.
+- Left-hand preservation on right-hand replace: Fixed equipping a spell or weapon in the right hand while holding a 2H weapon in 1H grip with a left-hand spell, torch, shield, or off-hand weapon leaving the left hand acting as an empty fist.
+- Bound 2H dispel & re-summon: Fixed sheathing a bound 2H weapon with a shield, spell, or off-hand weapon leaving a phantom bound weapon on re-draw, and fixed re-summoning a bound 2H weapon after a dual-spell dismissal failing to render its 3P model.
+- Automated test suite: Expanded to 93 tests covering 3rd-person, 1st-person, and active locomotion (_moving) passes, concrete bound-weapon dispel checks, 16-loadout transition matrices, per-hand functional action checks, and full-stage model rendering checks.
 
 
-v1.1.4
+v1.3.4
 
-- Torch & shield preservation: Equipping a torch after a right-hand spell no longer unequips a 2H weapon in 1H grip; sheathing or unequipping a static or bound 2H weapon in 1H grip no longer drops active torch or shield state or leaves a stuck 1st-person weapon mesh.
-- 1st-person 1H → 2H spell revert: Reverting from 1H to 2H grip with a left-hand spell equipped in 1st person now cleanly lowers the left hand into 2H stance.
-- Remembered 1H grip unsheathing: Equipping and unsheathing a remembered 1H-grip 2H weapon (whether sheathed or already in combat stance) now draws directly as 1H from the hip with no brief 2H draw snap.
+- Auto-grip enabled by default (bAutoGripSwitch = true): equipping a left-hand spell, shield, torch, or off-hand weapon with a 2H weapon now auto-switches to 1H out of the box (and reverts to 2H on unequip).
+- Back sheathing by default (bSheathOnHip = false): 1H-gripped 2H weapons (physical and bound) now stay on the back with full 2H back-sheathe and back-draw animations by default, including while walking/running and with left-hand items equipped; toggle Sheathe 1H grip on hip (bSheathOnHip = true) for hip sheathing.
 
+
+v1.3.3
+
+- Configurable 1H sheathing position (hip or back): added Sheathe 1H grip on hip (bSheathOnHip in GripSwitch.ini and SKSE Menu Framework -> GripSwitch -> Settings), off by default.
+  - When off (default): 1H-gripped two-handed weapons (physical and bound) stay on the back and play full 2H back-sheathe and 2H back-draw animations, then restore 1H idle/combat animations with no double-draw cut-off or leaked 2H stance. Works while standing, walking, or running, and with a left-hand torch, shield, spell, or off-hand weapon.
+  - When on: 1H-gripped two-handed weapons sheathe on the hip with 1H sheathe/draw animations.
+  - Toggling the setting immediately moves an already-sheathed 1H-gripped two-handed weapon between hip and back.
+- Fixed 2H back-unsheathe snapping from back to hip and playing a 1H hip-draw animation when bSheathOnHip = false (including with left-hand items equipped).
+- Fixed leaked 2H idle/locomotion stance when unsheathing a 1H-gripped two-handed weapon while walking or running.
+- Fixed bound 2H weapons still sheathing on the hip when bSheathOnHip = false (now play 2H back-sheathe animation and dispel cleanly).
 
 v1.2.0
 
@@ -72,46 +76,35 @@ v1.2.0
 - Fixed draw-time graph variable rewrite and menu-pause revert timing so auto-switching and reverting never lock out attacks, blocking, or sheathing.
 
 
- v1.3.3
+v1.1.4
 
-- Configurable 1H sheathing position (hip or back): added Sheathe 1H grip on hip (bSheathOnHip in GripSwitch.ini and SKSE Menu Framework -> GripSwitch -> Settings), off by default.
-  - When off (default): 1H-gripped two-handed weapons (physical and bound) stay on the back and play full 2H back-sheathe and 2H back-draw animations, then restore 1H idle/combat animations with no double-draw cut-off or leaked 2H stance. Works while standing, walking, or running, and with a left-hand torch, shield, spell, or off-hand weapon.
-  - When on: 1H-gripped two-handed weapons sheathe on the hip with 1H sheathe/draw animations.
-  - Toggling the setting immediately moves an already-sheathed 1H-gripped two-handed weapon between hip and back.
-- Fixed 2H back-unsheathe snapping from back to hip and playing a 1H hip-draw animation when bSheathOnHip = false (including with left-hand items equipped).
-- Fixed leaked 2H idle/locomotion stance when unsheathing a 1H-gripped two-handed weapon while walking or running.
-- Fixed bound 2H weapons still sheathing on the hip when bSheathOnHip = false (now play 2H back-sheathe animation and dispel cleanly).
-
-v1.3.4
-
-- Auto-grip enabled by default (bAutoGripSwitch = true): equipping a left-hand spell, shield, torch, or off-hand weapon with a 2H weapon now auto-switches to 1H out of the box (and reverts to 2H on unequip).
-- Back sheathing by default (bSheathOnHip = false): 1H-gripped 2H weapons (physical and bound) now stay on the back with full 2H back-sheathe and back-draw animations by default, including while walking/running and with left-hand items equipped; toggle Sheathe 1H grip on hip (bSheathOnHip = true) for hip sheathing.
+- Torch & shield preservation: Equipping a torch after a right-hand spell no longer unequips a 2H weapon in 1H grip; sheathing or unequipping a static or bound 2H weapon in 1H grip no longer drops active torch or shield state or leaves a stuck 1st-person weapon mesh.
+- 1st-person 1H → 2H spell revert: Reverting from 1H to 2H grip with a left-hand spell equipped in 1st person now cleanly lowers the left hand into 2H stance.
+- Remembered 1H grip unsheathing: Equipping and unsheathing a remembered 1H-grip 2H weapon (whether sheathed or already in combat stance) now draws directly as 1H from the hip with no brief 2H draw snap.
 
 
-v1.3.8
+v1.1.3
 
-- Locomotion torch auto-grip: Fixed equipping a torch while running with a drawn 2H weapon getting stuck in the vanilla 2H hold animation until movement stopped.
-- Locomotion 2H re-equip: Fixed stripping a 1H-mode 2H weapon + off-hand item and re-equipping a 2H weapon while moving playing a 1H locomotion animation until movement stopped.
-- Left-hand preservation on right-hand replace: Fixed equipping a spell or weapon in the right hand while holding a 2H weapon in 1H grip with a left-hand spell, torch, shield, or off-hand weapon leaving the left hand acting as an empty fist.
-- Bound 2H dispel & re-summon: Fixed sheathing a bound 2H weapon with a shield, spell, or off-hand weapon leaving a phantom bound weapon on re-draw, and fixed re-summoning a bound 2H weapon after a dual-spell dismissal failing to render its 3P model.
-- Automated test suite: Expanded to 93 tests covering 3rd-person, 1st-person, and active locomotion (_moving) passes, concrete bound-weapon dispel checks, 16-loadout transition matrices, per-hand functional action checks, and full-stage model rendering checks.
+ - Fixed attack/block lockout when switching back to 2H grip while wielding an off-hand weapon.
+ - Fixed moving 2H swings repeatedly restarting instead of committing (removed manual weaponSpeedMult graph overwrites; engine now computes graph speed cleanly from the player-only kWeaponSpeedMult hook).
 
 
-v2.0.7
+v1.1.2
 
- New Features
- - Left-hand & dual-wield two-handed weapons: Equip any physical 2H sword, battleaxe, or warhammer in the left hand or dual-wield two 2H weapons (including two copies of the same weapon).
- - Configurable toggle: Added Allow 2H weapons in left hand / dual-wield in the SKSE Menu Framework UI and bAllowLeftHand2H in GripSwitch.ini (enabled by default).
- - Cosave persistence: Left-hand 2H state is now saved and restored across reloads.
+- Fixed dual-wielding with a 2H weapon in 1H grip: Suppressed Skyrim's InventoryMenu right-hand auto-restore after equipping an off-hand weapon or spell, and scoped 1H weapon metadata during left-hand equips so equipping an off-hand weapon no longer unequips the right-hand weapon or drops the off-hand weapon.
 
- Fixes
- - Power-attack swing speed: Scaled unbound 1H and dual-wield directional/standing power-attack clips to match 2H swing speed.
- - Sheathed auto-cast double-hit: Auto-grip while sheathed now defers until the weapon is drawn, preventing 2H moving attacks from firing duplicate hit events after reverting.
- - Burst dual-spell equip: Fixed back-to-back left+right spell equips (e.g., SkyUI favorites groups / hotbars) being swallowed or leaving a 2H weapon model stuck in the right hand.
- - Same-FormID dual-wield crash & swaps: Fixed an ExtraDataList::GetByType crash when swapping out of dual-wielded identical 2H weapons into spells, and fixed 1H unsheathe cut-ins when switching from dual spells to identical 2H weapons.
- - Unsheathe & locomotion: Fixed 1H draw animation playing on LMB/RMB unsheathe or after menu pause expiry, brief T-pose / 1H equip cut-in on running unsheathe, 2H locomotion getting stuck after unequipping a left-hand 2H while running, and bow/crossbow holding as a 2H weapon after switching from dual-wield 2H while moving.
- - Behavior patch: Switched from toggle GripSwitchEvent to directional GripSwitchTo1H / GripSwitchTo2H events so 1H→2H reverts settle cleanly. (Re-run Nemesis/Pandora when updating from v1.3.x.)
 
- Internal / Cleanup
- - Removed unused pending-left-hand globals and dead code.
- - Upgraded the optional in-game test harness with condition-based waits, --tier smoke, --rerun-failed, and --fail-fast.
+v1.1.1
+
+- Fixed blocking in 1H grip with an empty left hand: Restored blocking and bashing for both physical and bound two-handed weapons when the left hand is empty, via a player-only AttackBlockHandler::ProcessButton hook (zero persistent weapon mutation, zero NPC impact).
+- Fixed bound 2H sheathe-dispel bug: Fixed an intermittent race when sheathing a bound two-handed weapon in 1H grip that could prevent dispel and leave the character stuck in a sheathing state (unable to jump).
+
+
+v1.1.0
+
+- NPC-safe (zero base-form mutation): No longer modifies TESObjectWEAP records, so NPCs wielding the same weapon are completely unaffected.
+- Custom 1H OAR animations: Hooks Open Animation Replacer's IsEquippedType condition strictly for the player, keeping modded 1H idles, attacks, and dodges active in 1H grip.
+- Preserved 2H swing speed: Matches the weapon's original two-handed swing tempo in 1H grip via a player-only ActorValueOwner::GetActorValue hook (no save bake; respects perks, shouts, and enchantments).
+- Hip sheathing in 1H grip: Physical two-handed weapons sheathe to the hip while in 1H grip and return to the back in 2H grip.
+- Per-weapon remembered grip: Physical two-handed weapons keep their 1H grip across unequip and re-equip (e.g. swapping to a bow or shield). Bound weapons are excluded and always summon in 2H grip.
+- Spell unequip fix: Prevented unequipping a spell from resetting the behavior graph back to 2H and locking out attacks while in 1H grip.
