@@ -6,28 +6,53 @@ v2.1.11
 v2.1.10
 
 - Returning to two-handed grip after removing an offhand item preserves attacks in progress and restores the movement stance without redrawing.
+- Added regression coverage for returning to two-handed grip after offhand removal.
 
 v2.1.9
 
 - Separated overlapping favorited greatswords and battleaxes or warhammers in the IED Hips and Back presets.
+- Staggered favorited weapons without moving equipped weapons, including when a bound weapon occupies the opposite side.
 
 v2.1.8
 
 - Aligned the favorited greatsword on the right hip with its left-hand-equipped position when space permits.
+- Preserved clearance for battleaxes and warhammers sharing that hip and added in-game regression coverage.
+- Documented where the bundled presets appear in IED after installation.
 
 v2.1.6
 
-- Fixed rapid draw and sheathe inputs getting stuck with the IED Hips preset.
-- Separated IED-managed placement from standalone placement.
+- Fixed rapid draw and sheathe inputs getting stuck with the IED Hips preset. Extra taps during transitions and held repeats are ignored.
+- Added native-input tests for both hands, taps near the end of animations, and deferred auto-grip.
+
+v2.1.5
+
+- Refactored standalone draw, sheathe, and weapon placement into a separate path from IED integration.
+- Updated the bundled IED profiles and added in-game tests for switching between placement paths and rapid sheathing.
+
+v2.1.4
+
+- Corrected the Back and Hips presets for both favorited displays and equipped gear positioning.
+- Documented how to apply the matching Gear positioning preset.
 
 v2.1.3
 
-- Improved IED placement for equipped and favorited two-handed weapons and expanded in-game coverage.
+- Verified the IED integration with 127 passing in-game cases across first person, third person, and locomotion.
+
+v2.1.2
+
+- Fixed Weapon Styles handling of dual-wield draw events.
+- Updated the running draw regression test for IED mode and isolated inventory setup in the favorited weapon test.
+
+v2.1.1
+
+- Updated draw and sheathe test assertions for active IED integration and first-person shield draws.
 
 v2.1.0
 
 - Added optional integration with Immersive Equipment Displays, Simple Dual Sheath, Weapon Styles, and the OAR 3.x IED Conditions update.
 - Bundled IED presets for back and hip sheathing with matching draw animations.
+- Disabled the standalone hip toggle while IED integration is active to avoid competing placement settings.
+- Added tests for integration detection and toggling, back and hip node selection, initial and subsequent draws, and favorited weapon overlap.
 
 v2.0.7
 
@@ -39,7 +64,25 @@ v2.0.7
 - Fixed a crash when replacing identical dual-wielded 2H weapons with spells, and incorrect draw animations when switching back.
 - Fixed incorrect draw animations, brief T-poses, and stale movement stances after equipment swaps, including swaps to bows and crossbows.
 - Changed the behavior patch to use directional grip events. Re-run Nemesis or Pandora when updating from v1.3.x.
-- Removed dead code and added condition-based test waits plus smoke, rerun-failed, and fail-fast options.
+- Removed unused pending-left-hand state and unreachable grip-restore code.
+
+v2.0.6
+
+- Replaced fixed test sleeps with waits for game state and removed the overall suite timeout. Reports include wait timings.
+- Added smoke, rerun-failed, and fail-fast runner options.
+
+v2.0.5
+
+- Verified the identical-weapon spell swap, draw animation, and moving bow/crossbow fixes in-game. The full suite passed 114 of 115 cases; the remaining moving-warhammer case passed on an isolated rerun.
+
+v2.0.4
+
+- Added regression tests for rapid dual-spell equips, sheathed auto-cast followed by a moving attack, identical dual-wielded weapons, and running draws that could briefly T-pose or freeze.
+
+v1.3.9
+
+- Fixed Attack and Block inputs playing a one-handed draw for a back-sheathed two-handed weapon.
+- Improved back-draw and back-sheathe handling around menu pauses and added first- and third-person rapid-cycle regression tests.
 
 v1.3.8
 
