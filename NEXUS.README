@@ -2,7 +2,7 @@
 
 SKSE64 plugin for Skyrim Special Edition / Anniversary Edition that allows players to switch an equipped two-handed weapon (physical or bound) between two-handed and one-handed grips without sheathing or re-equipping, and to wield two-handed weapons in the left hand or dual-wield two-handed weapons, freeing the left hand for spells, shields, torches, or off-hand weapons.
 
-[youtube]BWPxGEaJ6Bc[/youtube]
+[youtube]Kw30uHcbvd4[/youtube]
 
 [size=4][b]Features[/b][/size]
 
@@ -76,12 +76,12 @@ GripSwitch bundles the player’s left-hand 2H settings. Let GripSwitch win the 
 
 [list=1]
 [*]Press [b]Backspace[/b], then open [b]View → Display manager → Global → Player[/b]. Choose [b]GripSwitch - 2hw Back[/b] or [b]GripSwitch - 2hw Hips[/b] under [b]Preset[/b] and click [b]Merge[/b]. This controls favorited weapon displays.
-[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_1.jpg[/img]
-[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_2.jpg[/img]
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.11/media/ied_setup_1.jpg[/img]
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.11/media/ied_setup_2.jpg[/img]
 [*]Open [b]View → Gear positioning[/b]. In [b]Gear nodes → Global → Player[/b], choose the same preset and click [b]Merge[/b]. This controls where equipped weapons draw from and sheathe to.
-[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_3.jpg[/img]
-[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_4.jpg[/img]
-[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/master/media/ied_setup_5.jpg[/img]
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.11/media/ied_setup_3.jpg[/img]
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.11/media/ied_setup_4.jpg[/img]
+[img]https://raw.githubusercontent.com/Metab0i/Skyrim-GripSwitch/v2.1.11/media/ied_setup_5.jpg[/img]
 [*]Optional: to revert to GripSwitch's built-in hip toggle instead of IED, uncheck [b]IED / Weapon Styles integration[/b] ([font=Courier New]bIedIntegration = false[/font]) in SKSE Menu Framework or [font=Courier New]GripSwitch.ini[/font].
 [/list]
 
