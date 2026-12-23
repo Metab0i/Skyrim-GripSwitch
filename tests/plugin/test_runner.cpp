@@ -29,8 +29,6 @@ namespace GripSwitchTests
 {
 	namespace
 	{
-		constexpr const char* kConfigPath = "Data/SKSE/Plugins/GripSwitchTests.cfg";
-
 		// Vanilla Skyrim.esm FormIDs (zero mod dependencies)
 		constexpr RE::FormID kRightHandSlot = 0x00013F42;
 		constexpr RE::FormID kLeftHandSlot = 0x00013F43;
@@ -47,7 +45,6 @@ namespace GripSwitchTests
 		constexpr RE::FormID kFlamesSpell = 0x00012FCD;    // Flames
 		constexpr RE::FormID kHealingSpell = 0x00012FCC;   // Healing
 		constexpr RE::FormID kBoundBattleaxeSpell = 0x000211EC;
-		constexpr RE::FormID kBoundSwordSpell = 0x000211EB;
 		constexpr RE::FormID kBoundBattleaxe = 0x00058F5E;
 
 		struct RunConfig
@@ -58,7 +55,7 @@ namespace GripSwitchTests
 			std::string              tier{ "full" };
 			std::vector<std::string> tests;  // exact run names (--rerun-failed); overrides filter and tier
 			bool                     failFast{ false };
-			std::string              resultsPath{ "Data/SKSE/Plugins/GripSwitchTests.results.json" };
+			std::string              resultsPath;
 			bool                     exitAfter{ true };
 			std::string              screenshotsDir;
 		};
@@ -138,7 +135,18 @@ namespace GripSwitchTests
 
 		bool LoadConfig()
 		{
-			std::ifstream f(kConfigPath);
+			constexpr auto envName = L"GRIPSWITCH_TEST_CFG";
+			const auto size = ::GetEnvironmentVariableW(envName, nullptr, 0);
+			if (size == 0) {
+				return false;
+			}
+			std::wstring configPath(size, L'\0');
+			const auto length = ::GetEnvironmentVariableW(envName, configPath.data(), size);
+			if (length == 0 || length >= size) {
+				return false;
+			}
+			configPath.resize(length);
+			std::ifstream f{ std::filesystem::path(configPath) };
 			if (!f.is_open()) {
 				return false;
 			}
@@ -176,7 +184,7 @@ namespace GripSwitchTests
 					g_cfg.screenshotsDir = val;
 				}
 			}
-			return g_cfg.enabled;
+			return std::filesystem::path(g_cfg.resultsPath).is_absolute();
 		}
 
 		template <class Fn>
@@ -538,18 +546,6 @@ namespace GripSwitchTests
 		{
 			std::lock_guard lock(g_eventMutex);
 			return g_events;
-		}
-
-		int CountEvents(std::string_view a_tag)
-		{
-			std::lock_guard lock(g_eventMutex);
-			int n = 0;
-			for (const auto& e : g_events) {
-				if (e.tag == a_tag) {
-					++n;
-				}
-			}
-			return n;
 		}
 
 		bool WaitForEvent(std::string_view a_tag, std::uint32_t a_timeoutMs, std::size_t a_fromIndex = 0,
@@ -1024,7 +1020,7 @@ namespace GripSwitchTests
 						player->AddObjectToContainer(obj, nullptr, 1, nullptr);
 					}
 				}
-				const RE::FormID spells[] = { kFlamesSpell, kHealingSpell, kBoundBattleaxeSpell, kBoundSwordSpell };
+				const RE::FormID spells[] = { kFlamesSpell, kHealingSpell, kBoundBattleaxeSpell };
 				for (auto id : spells) {
 					if (auto* sp = RE::TESForm::LookupByID<RE::SpellItem>(id)) {
 						if (!player->HasSpell(sp)) {
@@ -7241,7 +7237,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
 	if (!GripSwitchTests::LoadConfig()) {
-		SKSE::log::info("GripSwitchTests dormant (no {})", GripSwitchTests::kConfigPath);
+		SKSE::log::info("GripSwitchTests dormant (no valid GRIPSWITCH_TEST_CFG)");
 		return true;
 	}
 	SKSE::log::info("GripSwitchTests armed: save='{}' tier={} filter='{}' tests={} fail_fast={} results='{}'",

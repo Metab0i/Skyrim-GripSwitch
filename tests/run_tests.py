@@ -14,11 +14,14 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
-import shutil
+import os
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SKYRIM_DIR = Path(r"D:\Steam\steamapps\common\Skyrim Special Edition")
@@ -26,6 +29,9 @@ DEFAULT_SAVES_DIR = Path.home() / "Documents" / "My Games" / "Skyrim Special Edi
 DEFAULT_CMAKE = Path(
     r"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 )
+IED_INI = "SKSE/Plugins/ImmersiveEquipmentDisplays.ini"
+IED_USER_CONFIG = "SKSE/Plugins/IED/DefaultConfigUser.json"
+FORCE_DEFAULT = re.compile(rb"^([ \t]*ForceDefaultConfig[ \t]*=[ \t]*)([^\r\n;#]*)", re.IGNORECASE | re.MULTILINE)
 
 
 def list_saves(saves_dir: Path) -> list[Path]:
@@ -52,41 +58,81 @@ def normalize_save_name(raw: str, saves_dir: Path) -> str:
     return name
 
 
-def build_and_deploy(skyrim_dir: Path) -> None:
-    cmake = str(DEFAULT_CMAKE) if DEFAULT_CMAKE.is_file() else "cmake"
-    subprocess.run(
-        [cmake, "--build", str(REPO_ROOT / "build"), "--config", "Release"],
-        check=True,
-    )
-    plugins_dir = skyrim_dir / "Data" / "SKSE" / "Plugins"
-    for dll in ("GripSwitch.dll", "GripSwitchTests.dll"):
-        src = REPO_ROOT / "build" / "Release" / dll
-        if not src.is_file():
-            raise SystemExit(f"Expected built plugin missing: {src}")
-        shutil.copy2(src, plugins_dir / dll)
-    # Also deploy GripSwitch IED profiles so Skyrim Data matches the repo
-    for sub in ("Slot", "NodeOverrides"):
-        src_dir = REPO_ROOT / "ied" / "SKSE" / "Plugins" / "IED" / "Profiles" / sub
-        dst_dir = plugins_dir / "IED" / "Profiles" / sub
-        if src_dir.is_dir() and dst_dir.is_dir():
-            for jf in src_dir.glob("GripSwitch*.json"):
-                shutil.copy2(jf, dst_dir / jf.name)
-    # Deploy GripSwitch IED SkeletonExtensions (ExtraGearNodes for left-hand 2H hip placement)
-    ext_src = REPO_ROOT / "ied" / "SKSE" / "Plugins" / "IED" / "SkeletonExtensions" / "ExtraGearNodes"
-    ext_dst = plugins_dir / "IED" / "SkeletonExtensions" / "ExtraGearNodes"
-    if ext_src.is_dir():
-        ext_dst.mkdir(parents=True, exist_ok=True)
-        for jf in ext_src.glob("*.json"):
-            shutil.copy2(jf, ext_dst / jf.name)
+def stage_archives(skyrim_dir: Path, presets: list[str], no_build: bool) -> None:
+    build = REPO_ROOT / "build"
+    if not no_build:
+        cmake = str(DEFAULT_CMAKE) if DEFAULT_CMAKE.is_file() else "cmake"
+        subprocess.run(
+            [cmake, "--build", str(build), "--config", "Release", "--target", "stage_mod", "GripSwitchTests"],
+            check=True,
+        )
+    stage = build / "package"
+    test_dll = build / "Release" / "GripSwitchTests.dll"
+    if not (stage / "SKSE" / "Plugins" / "GripSwitch.dll").is_file() or not test_dll.is_file():
+        raise SystemExit("Missing build artifacts. Configure build/ with GRIPSWITCH_BUILD_TESTS=ON and rerun --stage without --no-build.")
+    out = build / "vortex"
+    out.mkdir(parents=True, exist_ok=True)
+    with ZipFile(out / "GripSwitch Dev.zip", "w", ZIP_DEFLATED) as archive:
+        for path in sorted(stage.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(stage).as_posix())
+    with ZipFile(out / "GripSwitch Tests.zip", "w", ZIP_DEFLATED) as archive:
+        archive.write(test_dll, "SKSE/Plugins/GripSwitchTests.dll")
+    for preset in presets:
+        ini_path = skyrim_dir / "Data" / IED_INI
+        ini, count = FORCE_DEFAULT.subn(rb"\g<1>true", ini_path.read_bytes())
+        if count != 1:
+            raise SystemExit(f"Expected a single ForceDefaultConfig setting in {ini_path}.")
+        preset_data = build_ied_preset_default_config(skyrim_dir, preset)
+        with ZipFile(out / f"GripSwitch Tests IED {preset}.zip", "w", ZIP_DEFLATED) as archive:
+            archive.writestr(IED_INI, ini)
+            archive.writestr(IED_USER_CONFIG, json.dumps(preset_data, indent=2))
+    print(f"Import archives from {out} into Vortex; enable and deploy them only on your dev profile.")
 
 
-def kill_skyrim() -> None:
-    subprocess.run(
-        ["powershell", "-NoProfile", "-Command", "Get-Process SkyrimSE -ErrorAction SilentlyContinue | Stop-Process -Force"],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+def verify_deployment(skyrim_dir: Path, preset: str) -> None:
+    data = skyrim_dir / "Data"
+    manifest_path = data / "vortex.deployment.json"
+    if not manifest_path.is_file():
+        raise SystemExit("Vortex deployment manifest missing. Deploy the dev profile first.")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    staging = Path(manifest["stagingPath"])
+    owners = {item["relPath"].replace("\\", "/").casefold(): item["source"] for item in manifest["files"]}
+    if (data / "SKSE/Plugins/GripSwitchTests.cfg").exists():
+        raise SystemExit("Legacy GripSwitchTests.cfg in Skyrim Data. Remove the old runner's config before testing.")
+    archives = {
+        "GripSwitch Dev": None,
+        "GripSwitch Tests": ("SKSE/Plugins/GripSwitchTests.dll",),
+    }
+    if preset:
+        archives[f"GripSwitch Tests IED {preset}"] = (IED_INI, IED_USER_CONFIG)
+    for name, files in archives.items():
+        archive_path = REPO_ROOT / "build" / "vortex" / f"{name}.zip"
+        if not archive_path.is_file():
+            raise SystemExit(f"Missing {archive_path}. Run --stage first.")
+        with ZipFile(archive_path) as archive:
+            if files is None:
+                # SDS can be customized in a separate dev override.
+                files = tuple(rel for rel in archive.namelist()
+                              if rel.startswith("SKSE/") and not rel.endswith("/SimpleDualSheath.ini"))
+            for rel in files:
+                source = owners.get(rel.casefold())
+                deployed = data / rel
+                expected = archive.read(rel)
+                if (not source or not (staging / source / rel).is_file() or not deployed.is_file()
+                        or deployed.read_bytes() != expected or (staging / source / rel).read_bytes() != expected):
+                    raise SystemExit(f"{rel} does not match the Vortex-staged {name} archive. Install and deploy it on dev first.")
+    if not preset:
+        ini = data / IED_INI
+        if ini.is_file() and any(m[2].strip().lower() == b"true" for m in FORCE_DEFAULT.finditer(ini.read_bytes())):
+            raise SystemExit("IED ForceDefaultConfig is enabled. Disable the override before an ordinary run.")
+        config = data / IED_USER_CONFIG
+        if config.is_file():
+            deployed = config.read_bytes()
+            for archive_path in (REPO_ROOT / "build" / "vortex").glob("GripSwitch Tests IED *.zip"):
+                with ZipFile(archive_path) as archive:
+                    if archive.read(IED_USER_CONFIG) == deployed:
+                        raise SystemExit("An IED test default config is deployed. Disable its override before an ordinary run.")
 
 
 def skyrim_pid() -> int | None:
@@ -317,11 +363,13 @@ def main() -> int:
         "--ied-preset",
         choices=("back", "hips", "both"),
         default="",
-        help="Inject GripSwitch IED Back/Hips profile via ForceDefaultConfig + DefaultConfigUser.json (restored on exit).",
+        help="Stage Back/Hips Vortex overrides, or verify one deployed override for a run (both is staging-only).",
     )
-    parser.add_argument("--screenshots", default="", help="Directory for test screenshots (auto-enabled under tests/screenshots/<preset> with --ied-preset).")
+    parser.add_argument("--screenshots", default="", help="Screenshot root (defaults to tests/screenshots for IED runs).")
     parser.add_argument("--no-screenshots", action="store_true", help="Disable screenshot capture.")
-    parser.add_argument("--no-build", action="store_true", help="Skip building and deploying DLLs.")
+    parser.add_argument("--stage", action="store_true", help="Build Vortex archives without deploying or launching.")
+    parser.add_argument("--no-build", action="store_true", help="With --stage, package existing build artifacts.")
+    parser.add_argument("--dev-profile-active", action="store_true", help="Confirm the Vortex dev profile is active and deployed before launch.")
     parser.add_argument("--skyrim-dir", type=Path, default=DEFAULT_SKYRIM_DIR)
     parser.add_argument("--saves-dir", type=Path, default=DEFAULT_SAVES_DIR)
     args = parser.parse_args()
@@ -334,13 +382,20 @@ def main() -> int:
         for s in saves[:20]:
             print(s.stem)
         return 0
+    if args.stage:
+        presets = ["back", "hips"] if args.ied_preset == "both" else ([args.ied_preset] if args.ied_preset else [])
+        stage_archives(args.skyrim_dir, presets, args.no_build)
+        return 0
+    if args.no_build or args.ied_preset == "both":
+        parser.error("--no-build and --ied-preset both require --stage; run each deployed preset separately.")
+    if not args.dev_profile_active:
+        parser.error("Deploy the dev profile in Vortex, then pass --dev-profile-active to run.")
 
     if not args.save:
         parser.error("--save <save_name> is required (use --list-saves to see available saves).")
 
     save_name = normalize_save_name(args.save, args.saves_dir)
-    plugins_dir = args.skyrim_dir / "Data" / "SKSE" / "Plugins"
-    cfg_path = plugins_dir / "GripSwitchTests.cfg"
+    preset = args.ied_preset
     results_path = REPO_ROOT / "tests" / "results.json"
 
     rerun: list[str] = []
@@ -350,115 +405,67 @@ def main() -> int:
             print("No failed tests in the last results; nothing to rerun.")
             return 0
 
-    kill_skyrim()
-    time.sleep(0.5)
+    if skyrim_pid() is not None:
+        raise SystemExit("Skyrim is already running. Close it before starting a dev test run.")
+    verify_deployment(args.skyrim_dir, preset)
+    skse_loader = args.skyrim_dir / "skse64_loader.exe"
+    if not skse_loader.is_file():
+        raise SystemExit(f"SKSE loader not found: {skse_loader}")
 
-    if not args.no_build:
-        build_and_deploy(args.skyrim_dir)
-
-    presets = ["back", "hips"] if args.ied_preset == "both" else ([args.ied_preset] if args.ied_preset else [""])
-    overall_rc = 0
-
-    ied_ini = plugins_dir / "ImmersiveEquipmentDisplays.ini"
-    ied_user_cfg = plugins_dir / "IED" / "DefaultConfigUser.json"
     test_log = Path.home() / "Documents" / "My Games" / "Skyrim Special Edition" / "SKSE" / "GripSwitchTests.log"
-    run_stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
-
-    for preset in presets:
-        orig_ini_bytes = ied_ini.read_bytes() if (preset and ied_ini.is_file()) else None
-        orig_user_cfg_bytes = ied_user_cfg.read_bytes() if (preset and ied_user_cfg.is_file()) else None
-
-        if preset:
-            print(f"\n>>> Injecting IED preset: {preset.upper()} (temporary DefaultConfigUser.json + ForceDefaultConfig=true)", flush=True)
-            merged = build_ied_preset_default_config(args.skyrim_dir, preset)
-            ied_user_cfg.write_text(json.dumps(merged, indent=2), encoding="utf-8")
-            if orig_ini_bytes is not None:
-                ini_text = orig_ini_bytes.decode("utf-8", errors="replace")
-                if "ForceDefaultConfig=" in ini_text:
-                    ini_text = ini_text.replace("ForceDefaultConfig=false", "ForceDefaultConfig=true")
-                else:
-                    ini_text += "\nForceDefaultConfig=true\n"
-                ied_ini.write_text(ini_text, encoding="utf-8")
-
-        if results_path.exists():
-            results_path.unlink()
-
-        shot_dir: Path | None = None
-        if not args.no_screenshots:
-            base_shots = Path(args.screenshots) if args.screenshots else (REPO_ROOT / "tests" / "screenshots")
-            if args.screenshots or preset:
-                shot_dir = base_shots / run_stamp / (preset or "default")
-                shot_dir.mkdir(parents=True, exist_ok=True)
-                print(f">>> Screenshots folder: {shot_dir}", flush=True)
-        cfg_lines = [
-            f"save={save_name}",
-            f"filter={args.filter}",
-            f"tier={args.tier}",
-            f"tests={','.join(rerun)}",
-            f"fail_fast={'1' if args.fail_fast else '0'}",
-            f"results={results_path}",
-            f"exit_after={'0' if args.no_exit else '1'}",
-            f"screenshots_dir={shot_dir if shot_dir else ''}",
-        ]
+    shot_dir = None
+    if not args.no_screenshots and (args.screenshots or preset):
+        base_shots = Path(args.screenshots).resolve() if args.screenshots else REPO_ROOT / "tests" / "screenshots"
+        shot_dir = base_shots / time.strftime("%Y-%m-%d_%H-%M-%S") / (preset or "default")
+        shot_dir.mkdir(parents=True, exist_ok=True)
+        print(f">>> Screenshots folder: {shot_dir}", flush=True)
+    cfg_lines = [
+        f"save={save_name}",
+        f"filter={args.filter}",
+        f"tier={args.tier}",
+        f"tests={','.join(rerun)}",
+        f"fail_fast={'1' if args.fail_fast else '0'}",
+        f"results={results_path}",
+        f"exit_after={'0' if args.no_exit else '1'}",
+        f"screenshots_dir={shot_dir if shot_dir else ''}",
+    ]
+    results_path.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(prefix="gripswitch-tests-") as temp_dir:
+        cfg_path = Path(temp_dir) / "run.cfg"
         cfg_path.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
+        what = f"{len(rerun)} failed test(s)" if rerun else f"tier={args.tier}, filter={args.filter or '*'}"
+        print(f"Launching Vortex-deployed Skyrim via SKSE (save={save_name}, {what}, preset={preset or 'none'})...", flush=True)
+        subprocess.run([str(skse_loader)], cwd=str(args.skyrim_dir), check=True,
+                       env={**os.environ, "GRIPSWITCH_TEST_CFG": str(cfg_path)})
+        pid = skyrim_pid()
+        if pid is None:
+            print("ERROR: SkyrimSE.exe did not start.", file=sys.stderr)
+            return 2
+        if args.no_exit:
+            while skyrim_pid() is not None:
+                if results_path.is_file():
+                    try:
+                        if json.loads(results_path.read_text(encoding="utf-8")).get("complete", False):
+                            break
+                    except (OSError, json.JSONDecodeError):
+                        pass
+                time.sleep(1.0)
+        else:
+            wait_for_exit(pid)
 
-        try:
-            skse_loader = args.skyrim_dir / "skse64_loader.exe"
-            if not skse_loader.is_file():
-                raise SystemExit(f"SKSE loader not found: {skse_loader}")
+    if not results_path.is_file():
+        print("ERROR: SkyrimSE.exe exited before writing test results. Check GripSwitchTests.log.", file=sys.stderr)
+        return 2
+    data = json.loads(results_path.read_text(encoding="utf-8"))
+    rc = print_report(data)
+    if shot_dir:
+        process_screenshots(shot_dir, test_log)
+    print_ied_diagnostics(test_log)
+    if not data.get("complete", False):
+        print("WARNING: SkyrimSE.exe exited before completing all tests; results are partial.", file=sys.stderr)
+        return 2
 
-            what = f"{len(rerun)} failed test(s)" if rerun else f"tier={args.tier}, filter={args.filter or '*'}"
-            tag = f", ied-preset={preset}" if preset else ""
-            print(f"Launching Skyrim SE via SKSE (save={save_name}, {what}{tag})...", flush=True)
-            subprocess.run([str(skse_loader)], cwd=str(args.skyrim_dir), check=False)
-            pid = skyrim_pid()
-            if pid is None:
-                print("ERROR: SkyrimSE.exe did not start.", file=sys.stderr)
-                return 2
-
-            if args.no_exit:
-                while True:
-                    if results_path.is_file():
-                        try:
-                            if json.loads(results_path.read_text(encoding="utf-8")).get("complete", False):
-                                break
-                        except (OSError, json.JSONDecodeError):
-                            pass
-                    if skyrim_pid() is None:
-                        break
-                    time.sleep(1.0)
-            else:
-                wait_for_exit(pid)
-
-            if not results_path.is_file():
-                print("ERROR: SkyrimSE.exe exited before writing test results!", file=sys.stderr)
-                overall_rc = 2
-                continue
-            data = json.loads(results_path.read_text(encoding="utf-8"))
-            if not data.get("complete", False):
-                print("WARNING: SkyrimSE.exe exited before completing all tests; showing partial results:")
-                print_report(data)
-                print_ied_diagnostics(test_log)
-                overall_rc = 2
-                continue
-            rc = print_report(data)
-            if shot_dir:
-                process_screenshots(shot_dir, test_log)
-            print_ied_diagnostics(test_log)
-            if rc != 0:
-                overall_rc = rc
-        finally:
-            if cfg_path.exists():
-                cfg_path.unlink()
-            if preset:
-                if orig_ini_bytes is not None:
-                    ied_ini.write_bytes(orig_ini_bytes)
-                if orig_user_cfg_bytes is not None:
-                    ied_user_cfg.write_bytes(orig_user_cfg_bytes)
-                elif ied_user_cfg.exists():
-                    ied_user_cfg.unlink()
-
-    return overall_rc
+    return rc
 
 if __name__ == "__main__":
     raise SystemExit(main())

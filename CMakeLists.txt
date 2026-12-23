@@ -47,9 +47,9 @@ target_link_libraries(${PROJECT_NAME} PRIVATE SimpleIni::SimpleIni optimized ${D
 
 set(PACKAGE_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/package")
 set(PACKAGE_ZIP "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-${PROJECT_VERSION}.zip")
-add_custom_target(package_mod
+add_custom_target(stage_mod
 	DEPENDS ${PROJECT_NAME}
-	COMMAND ${CMAKE_COMMAND} -E rm -rf "${PACKAGE_STAGE_DIR}" "${PACKAGE_ZIP}"
+	COMMAND ${CMAKE_COMMAND} -E rm -rf "${PACKAGE_STAGE_DIR}"
 	COMMAND ${CMAKE_COMMAND} -E make_directory "${PACKAGE_STAGE_DIR}/SKSE/Plugins"
 	COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:${PROJECT_NAME}>" "${PACKAGE_STAGE_DIR}/SKSE/Plugins/"
 	COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -58,6 +58,10 @@ add_custom_target(package_mod
 	COMMAND ${CMAKE_COMMAND} -E copy_directory
 		"${CMAKE_CURRENT_SOURCE_DIR}/behavior/Nemesis_Engine/mod/gripswitch"
 		"${PACKAGE_STAGE_DIR}/Nemesis_Engine/mod/gripswitch"
+)
+add_custom_target(package_mod
+	DEPENDS stage_mod
+	COMMAND ${CMAKE_COMMAND} -E rm -f "${PACKAGE_ZIP}"
 	COMMAND ${CMAKE_COMMAND} -E chdir "${PACKAGE_STAGE_DIR}"
 		${CMAKE_COMMAND} -E tar cf "${PACKAGE_ZIP}" --format=zip SKSE Nemesis_Engine
 	COMMENT "Packaging ${PACKAGE_ZIP}"

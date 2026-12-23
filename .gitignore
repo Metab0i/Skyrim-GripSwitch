@@ -2,3 +2,4 @@ build/
 vcpkg_installed/
 tests/results.json
 tests/screenshots/
+__pycache__/

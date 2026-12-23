@@ -3625,8 +3625,6 @@ namespace GripSwitch
 
 	namespace UI
 	{
-		SKSEMenuFramework::Model::InputEvent* g_menuInputEvent{ nullptr };
-
 		bool __stdcall OnMenuInput(RE::InputEvent* a_event)
 		{
 			if (!g_capturing.load()) {
@@ -3755,7 +3753,7 @@ namespace GripSwitch
 
 			SKSEMenuFramework::SetSection("GripSwitch");
 			SKSEMenuFramework::AddSectionItem("Settings", Render);
-			g_menuInputEvent = SKSEMenuFramework::AddInputEvent(OnMenuInput);
+			SKSEMenuFramework::AddInputEvent(OnMenuInput);
 			SKSE::log::info("menu page registered");
 		}
 	}

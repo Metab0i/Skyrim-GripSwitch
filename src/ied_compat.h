@@ -47,17 +47,6 @@ namespace GripSwitch::IedCompat
 		virtual std::int32_t      GetPluginOption(std::uint32_t a_key) const = 0;
 	};
 
-	class PluginInterfaceSDS : public PluginInterfaceBase
-	{
-	public:
-		static constexpr std::uint64_t UNIQUE_ID = 0x3180B30EFCC0DB62ULL;
-		static constexpr const char*   PLUGIN_DLL = "SimpleDualSheath.dll";
-
-		virtual bool GetShieldOnBackEnabled(RE::Actor* a_actor) const = 0;
-		virtual void RegisterForPlayerShieldOnBackEvent(void* a_sink) = 0;
-		virtual bool IsWeaponNodeSharingDisabled() const = 0;
-	};
-
 	struct GripQuery
 	{
 		bool (*isEnabled)(){ nullptr };
@@ -76,7 +65,6 @@ namespace GripSwitch::IedCompat
 
 		inline GripQuery           g_query{};
 		inline PluginInterfaceIED* g_iedApi{ nullptr };
-		inline PluginInterfaceSDS* g_sdsApi{ nullptr };
 		inline bool                g_sdsLoaded{ false };
 		inline bool                g_sds2HSwordEnabled{ false };
 		inline bool                g_sds2HAxeEnabled{ false };
@@ -308,8 +296,7 @@ namespace GripSwitch::IedCompat
 				detail::g_iedApi->GetInterfaceVersion());
 		}
 
-		detail::g_sdsLoaded = ::GetModuleHandleA(PluginInterfaceSDS::PLUGIN_DLL) != nullptr;
-		detail::g_sdsApi = detail::QueryPluginInterface<PluginInterfaceSDS>(PluginInterfaceSDS::PLUGIN_DLL);
+		detail::g_sdsLoaded = ::GetModuleHandleA("SimpleDualSheath.dll") != nullptr;
 		if (detail::g_sdsLoaded) {
 			CSimpleIniA sdsIni;
 			sdsIni.SetUnicode();
