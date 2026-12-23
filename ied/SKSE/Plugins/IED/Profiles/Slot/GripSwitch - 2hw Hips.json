@@ -1030,9 +1030,10 @@
                 "node": {
                   "flags": 33,
                   "name": "WeaponBackAxeMaceLeft"
-                }
+                },
+                "xfrm": { "pos": [5.5, 0.0, 3.0], "xfrmflags": 0 }
               },
-              "desc": "Move to left back when 2H axe/hammer is equipped in right hand (and left back is free)",
+              "desc": "Stagger the displayed axe/hammer beside the greatsword on the right hip",
               "flags": 0,
               "matches": {
                 "data": [
@@ -1537,9 +1538,10 @@
                 "node": {
                   "flags": 33,
                   "name": "WeaponBackAxeMaceLeft"
-                }
+                },
+                "xfrm": { "pos": [5.5, 0.0, 3.0], "xfrmflags": 0 }
               },
-              "desc": "Move to left back when 2H axe/hammer is equipped in right hand (and left back is free)",
+              "desc": "Stagger the displayed axe/hammer beside the greatsword on the right hip",
               "flags": 0,
               "matches": {
                 "data": [
