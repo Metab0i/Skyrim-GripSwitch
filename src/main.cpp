@@ -734,13 +734,15 @@ namespace GripSwitch
 		std::atomic<std::uint64_t> g_suppressMoveStartUntilMs{ 0 };
 		std::atomic<std::uint64_t> g_pendingSheatheUntilMs{ 0 };
 
-		void ScheduleLocomotionRefresh(RE::FormID a_weapId, bool a_expectOneHand, int a_delayMs = 50, bool a_allowDrawing = false)
+		void ScheduleLocomotionRefresh(RE::FormID a_weapId, bool a_expectOneHand, int a_delayMs = 50,
+			bool a_allowDrawing = false, bool a_preserveAttack = false)
 		{
 			static std::atomic<std::uint64_t> locoRefreshSeq{ 0 };
 			const auto seq = ++locoRefreshSeq;
 			auto finish = []() {};
 			auto step = std::make_shared<std::function<void(int)>>();
-			*step = [a_weapId, a_expectOneHand, a_allowDrawing, seq, step, finish](int retriesLeft) {
+			*step = [a_weapId, a_expectOneHand, a_allowDrawing, a_preserveAttack, seq, step, finish,
+				     triedSoftRestart = false, attackWaitsLeft = 20](int retriesLeft) mutable {
 				if (locoRefreshSeq.load(std::memory_order_acquire) != seq) {
 					return;
 				}
@@ -776,6 +778,15 @@ namespace GripSwitch
 					finish();
 					return;
 				}
+				if (a_preserveAttack && p->AsActorState()->GetAttackState() != RE::ATTACK_STATE_ENUM::kNone) {
+					// A single power attack can outlast the normal locomotion repair budget.
+					if (attackWaitsLeft-- > 0) {
+						AddDelayedTask(250, [step, retriesLeft] { (*step)(retriesLeft); });
+					} else {
+						finish();
+					}
+					return;
+				}
 				if (a_expectOneHand) {
 					ReassertOneHandGraph(p, w, false);
 				}
@@ -798,14 +809,17 @@ namespace GripSwitch
 						return;
 					}
 					p->NotifyAnimationGraph(a_expectOneHand ? "GripSwitchTo1H" : "GripSwitchTo2H");
-					if (!a_expectOneHand) {
+					// A locomotion-only restart can select the right stance without replaying draw.
+					const bool softRestart = a_preserveAttack && !std::exchange(triedSoftRestart, true);
+					if (!a_expectOneHand && !softRestart) {
 						p->NotifyAnimationGraph("WeapOutLeftReplaceForceEquip");
 					}
-					g_suppressMoveStartUntilMs.store(::GetTickCount64() + 220, std::memory_order_release);
+					const auto holdMs = softRestart ? 40 : 220;
+					g_suppressMoveStartUntilMs.store(::GetTickCount64() + holdMs, std::memory_order_release);
 					p->NotifyAnimationGraph("MoveStop");
-					Diag::Trace("loco-refresh: MoveStop + 220ms MoveStart hold for {:08X} (expect1H={}, rem={})",
-						a_weapId, a_expectOneHand, retriesLeft);
-					AddDelayedTask(220, [a_weapId, a_expectOneHand, seq, step, finish, retriesLeft] {
+					Diag::Trace("loco-refresh: MoveStop + {}ms MoveStart hold for {:08X} (expect1H={}, rem={})",
+						holdMs, a_weapId, a_expectOneHand, retriesLeft);
+					AddDelayedTask(holdMs, [a_weapId, a_expectOneHand, a_preserveAttack, seq, step, finish, retriesLeft] {
 						g_suppressMoveStartUntilMs.store(0, std::memory_order_release);
 						auto* pl = RE::PlayerCharacter::GetSingleton();
 						auto* wp = RE::TESForm::LookupByID<RE::TESObjectWEAP>(a_weapId);
@@ -822,7 +836,9 @@ namespace GripSwitch
 						const auto wsResume = pl->AsActorState()->GetWeaponState();
 						if (sp > 20.0f && (wsResume == RE::WEAPON_STATE::kDrawn || wsResume == RE::WEAPON_STATE::kDrawing)) {
 							pl->NotifyAnimationGraph("MoveStart");
-							pl->NotifyAnimationGraph(a_expectOneHand ? "GripSwitchTo1H" : "GripSwitchTo2H");
+							if (!a_preserveAttack || pl->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone) {
+								pl->NotifyAnimationGraph(a_expectOneHand ? "GripSwitchTo1H" : "GripSwitchTo2H");
+							}
 						}
 						if (retriesLeft > 1 && locoRefreshSeq.load(std::memory_order_acquire) == seq) {
 							AddDelayedTask(120, [step, retriesLeft] { (*step)(retriesLeft - 2); });
@@ -1022,7 +1038,7 @@ namespace GripSwitch
 			}
 		}
 
-		bool Revert(const char* a_reason)
+		bool Revert(const char* a_reason, bool a_preserveAttack)
 		{
 			if (!g_tracked) {
 				RestoreProcessEquipSlots(RE::PlayerCharacter::GetSingleton(), nullptr);
@@ -1090,17 +1106,18 @@ namespace GripSwitch
 				}
 				if (!sheathed) {
 					player->NotifyAnimationGraph("GripSwitchTo2H");
-					AddDelayedTask(200, [id] {
+					AddDelayedTask(200, [id, a_preserveAttack] {
 						if (g_tracked != 0) return;
 						auto* p = RE::PlayerCharacter::GetSingleton();
 						auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
 						if (!p || !w || p->GetEquippedObject(false) != w) return;
 						const auto ws2 = p->AsActorState()->GetWeaponState();
-						if (ws2 == RE::WEAPON_STATE::kDrawn) {
+						if (ws2 == RE::WEAPON_STATE::kDrawn &&
+						    (!a_preserveAttack || p->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone)) {
 							p->NotifyAnimationGraph("GripSwitchTo2H");
 						}
 					});
-					ScheduleLocomotionRefresh(id, false, 40, true);
+					ScheduleLocomotionRefresh(id, false, a_preserveAttack ? 200 : 40, true, a_preserveAttack);
 				}
 				Diag::Trace("grip off: {:08X} restored to 2H (type={}), mode=0 ({})", id, twoHand, a_reason);
 				Notify("Two-handed stance restored");
@@ -1116,9 +1133,9 @@ namespace GripSwitch
 			return true;
 		}
 
-		void Disable(const char* a_reason)
+		void Disable(const char* a_reason, bool a_preserveAttack = false)
 		{
-			if (g_armed.exchange(0) && !Revert(a_reason)) {
+			if (g_armed.exchange(0) && !Revert(a_reason, a_preserveAttack)) {
 				Notify("Two-handed grip");
 			}
 		}
@@ -3084,7 +3101,8 @@ namespace GripSwitch
 					    !HasValidLeftHandItem(player, weap)) {
 						Diag::Trace("auto-revert (WeapSoloEquip): reverting {:08X} to 2H (suppressing WeapSoloEquip)",
 							g_tracked);
-						Disable("auto-revert (WeapSoloEquip)");
+						// The native replacement event is suppressed; the player can attack without a redraw.
+						Disable("auto-revert (WeapSoloEquip)", true);
 						return true;
 					}
 				}
