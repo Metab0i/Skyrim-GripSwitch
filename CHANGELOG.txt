@@ -1,7 +1,7 @@
-Unreleased
+v2.1.11
 
 - Bundled Simple Dual Sheath settings for player left-hand greatswords, battleaxes, and warhammers.
-- Updated both IED setup guides with screenshots and a bulleted dependency list.
+- Updated both IED setup guides with screenshots, a bulleted dependency list, and a new demo video.
 
 v2.1.10
 
