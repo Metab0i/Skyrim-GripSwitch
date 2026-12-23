@@ -1,0 +1,30 @@
+Unreleased
+
+- Bundled Simple Dual Sheath settings for player left-hand greatswords, battleaxes, and warhammers.
+- Updated both IED setup guides with screenshots and a bulleted dependency list.
+
+v2.1.10
+
+- Returning to two-handed grip after removing an offhand item preserves attacks in progress and restores the movement stance without redrawing.
+
+v2.1.9
+
+- Separated overlapping favorited greatswords and battleaxes or warhammers in the IED Hips and Back presets.
+
+v2.1.8
+
+- Aligned the favorited greatsword on the right hip with its left-hand-equipped position when space permits.
+
+v2.1.6
+
+- Fixed rapid draw and sheathe inputs getting stuck with the IED Hips preset.
+- Separated IED-managed placement from standalone placement.
+
+v2.1.3
+
+- Improved IED placement for equipped and favorited two-handed weapons and expanded in-game coverage.
+
+v2.1.0
+
+- Added optional integration with Immersive Equipment Displays, Simple Dual Sheath, Weapon Styles, and the OAR 3.x IED Conditions update.
+- Bundled IED presets for back and hip sheathing with matching draw animations.
