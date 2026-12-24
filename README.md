@@ -99,11 +99,11 @@ To use GripSwitch’s built-in hip toggle instead, disable **IED / Weapon Styles
 
 ## How It Works
 
-GripSwitch separates how the player holds a weapon from what the weapon is. A two-handed weapon stays equipped and its base record stays unchanged, but Skyrim treats it as one-handed where grip matters: hand occupancy, input, and animations. NPCs are unaffected.
+GripSwitch separates how the player holds a weapon from what the weapon is. Switching grips keeps the weapon equipped and never permanently modifies its base record. Skyrim uses the selected grip for hand occupancy, input, and animations without affecting NPCs.
 
-- **Equipment and input.** Switching to one hand frees the left slot without re-equipping the weapon. Player-only hooks handle off-hand equips, weapon swaps, bound weapons, and auto-grip; blocking and bashing work with an empty off hand.
-- **Animations and speed.** The Nemesis patch switches the player's behavior graph between grips, and Open Animation Replacer sees the matching weapon type. Swing speed stays two-handed even when using one-handed or dual-wield animations.
-- **Draw and sheath.** The weapon can ride on the hip in one-handed grip or use the two-handed back draw and sheath. Optional IED integration gives Weapon Styles the correct slot and placement hints.
+- **Equipment and input.** Player-only equip and input hooks remap the player's equipment slots. This frees the off hand when switching grips and allows a two-handed weapon in the left hand, alone or while dual-wielding.
+- **Animations and speed.** The Nemesis patch switches the player's behavior graph between grips. A hook reports the matching weapon type to Open Animation Replacer; weapon-speed and clip-playback hooks preserve two-handed swing speed, including power attacks.
+- **Drawing and sheathing.** Standalone mode moves the sheathed weapon to a hip node or uses the two-handed back draw and sheathe animations. With IED, a condition hook supplies slot and placement hints to Weapon Styles.
 - **Save state.** An SKSE cosave stores the active grip, remembered grips per weapon, and left-hand two-handed equipment state.
 
 ### Testing Modality
