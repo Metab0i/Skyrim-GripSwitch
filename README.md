@@ -99,17 +99,12 @@ To use GripSwitch’s built-in hip toggle instead, disable **IED / Weapon Styles
 
 ## How It Works
 
-### Core Functionality
+GripSwitch separates how the player holds a weapon from what the weapon is. A two-handed weapon stays equipped and its base record stays unchanged, but Skyrim treats it as one-handed where grip matters: hand occupancy, input, and animations. NPCs are unaffected.
 
-When toggling a two-handed weapon to one-handed grip, GripSwitch updates player state in place without unequipping/re-equipping and without persistently mutating `TESObjectWEAP`:
-
-1. **Behavior graph & sheath node**: sets `iGripSwitchMode = 1` and notifies `GripSwitchTo1H` / `GripSwitchTo2H` (driven by the included `GripSwitch` Nemesis behavior patch), updates hand graph variables so the weapon stays in the right hand with full 1H idle, locomotion, block, and attack animations, and moves the sheathed weapon node between hip (1H) and back (2H) according to `bSheathOnHip`.
-2. **Player-only hooks (zero NPC impact)**: shifts only the player's `AIProcess::equippedForms` from `BothHands` to `RightHand` and clears `AIProcess::equippedObjects[kLeft]`. Runtime hooks handle the rest strictly for the player:
-   - `OpenAnimationReplacer` (`IsEquippedTypeCondition::EvaluateImpl`): reports 1H weapon type for the player so modded OAR 1H animations apply without affecting NPCs.
-   - `PlayerCharacter::ActorValueOwner::GetActorValue` (`kWeaponSpeedMult` / `kLeftWeaponSpeedMult`) & `hkbClipGenerator::Activate`: scales both normal and unbound power-attack swing speeds so 2H weapons keep their original 2H swing speed in right-hand 1H, left-hand 2H, and dual-wield attacks.
-   - `AttackBlockHandler::ProcessButton`: temporarily scopes 1H weapon metadata only for the synchronous input call so blocking and bashing work with an empty left hand.
-   - `PlayerCharacter::NotifyAnimationGraph`: when `bSheathOnHip = false`, temporarily switches to 2H graph variables around `Unequip` and `WeapEquip` so 1H-gripped two-handed weapons play full 2H back-sheathe and back-draw animations, then restores 1H variables on `WeaponSheathe` / `WeapEquip_Out`.
-3. **Equip/bound hooks, IED compatibility & cosave**: Detours hooks on `ActorEquipManager::EquipObject`, `UnequipObject`, and `DoEquipSpell` handle weapon swaps, left-hand/dual-wield 2H equips, 2H bound summons, off-hand equips, and optional auto-grip switching (suppressing Skyrim's InventoryMenu right-hand auto-restore and scoping 1H metadata during left-hand equips); a vtable hook on `BoundItemEffect::ProcessEvent` prevents off-hand equips from dispelling a bound 2H weapon while preserving sheathe dispel; optional runtime hooks (`src/ied_compat.h`) on OAR - IED Conditions translate gripped 2H equipment slots and back/hip placement hints for Weapon Styles; SKSE cosave callbacks (`GRPS`) persist active right-hand 1H grip, remembered per-weapon 1H grip, and left-hand 2H state across saves.
+- **Equipment and input.** Switching to one hand frees the left slot without re-equipping the weapon. Player-only hooks handle off-hand equips, weapon swaps, bound weapons, and auto-grip; blocking and bashing work with an empty off hand.
+- **Animations and speed.** The Nemesis patch switches the player's behavior graph between grips, and Open Animation Replacer sees the matching weapon type. Swing speed stays two-handed even when using one-handed or dual-wield animations.
+- **Draw and sheath.** The weapon can ride on the hip in one-handed grip or use the two-handed back draw and sheath. Optional IED integration gives Weapon Styles the correct slot and placement hints.
+- **Save state.** An SKSE cosave stores the active grip, remembered grips per weapon, and left-hand two-handed equipment state.
 
 ### Testing Modality
 
