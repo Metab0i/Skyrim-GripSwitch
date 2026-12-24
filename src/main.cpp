@@ -138,6 +138,7 @@ namespace GripSwitch
 		thread_local bool g_inLeftEquip{ false };
 		std::atomic<std::uint64_t> g_allowTwoHandDrawUntilMs{ 0 };
 		std::atomic<std::uint64_t> g_backDrawSeq{ 0 };
+		std::atomic<std::uint64_t> g_backDrawWindowSeq{ 0 };
 		std::atomic<std::uint64_t> g_pendingRevertSeq{ 0 };
 		std::atomic<std::uint64_t> g_autoRevertSeq{ 0 };
 		std::atomic<std::uint64_t> g_preserveLeftSeq{ 0 };
@@ -1710,6 +1711,14 @@ namespace GripSwitch
 
 		namespace StandaloneBackDraw
 		{
+			std::atomic<bool> g_skipBackDrawEventRestoreForTest{ false };
+
+			bool HasWindow(std::uint64_t a_seq)
+			{
+				return g_backDrawWindowSeq.load(std::memory_order_acquire) == a_seq &&
+				       g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) != 0;
+			}
+
 			void ScheduleDirectEquipRestore(RE::FormID bdId)
 			{
 				const auto bdSeq = ++g_backDrawSeq;
@@ -1818,6 +1827,44 @@ namespace GripSwitch
 				}
 			}
 
+			void RollBackDrawWindow(RE::Actor* a_player, RE::TESObjectWEAP* a_weapon)
+			{
+				g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
+				const auto oneHand = static_cast<std::int32_t>(OneHandAnimType(a_weapon));
+				a_player->SetGraphVariableInt("iGripSwitchMode", 1);
+				a_player->SetGraphVariableInt("iRightHandType", oneHand);
+				a_player->SetGraphVariableInt("iRightHandEquipped", oneHand);
+			}
+
+			void CheckDrawRecovery(RE::FormID a_id, std::uint64_t a_seq, int a_ticksLeft)
+			{
+				if (!HasWindow(a_seq) || GetPlacementMode() != PlacementMode::StandaloneBack || g_tracked != a_id) return;
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				auto* equipped = player ? player->GetEquippedObject(false) : nullptr;
+				auto* weapon = equipped ? equipped->As<RE::TESObjectWEAP>() : nullptr;
+				if (!weapon || weapon->GetFormID() != a_id || g_revertingTo2H.load(std::memory_order_acquire)) return;
+
+				const auto ws = player->AsActorState()->GetWeaponState();
+				using State = RE::WEAPON_STATE;
+				if (ws == State::kWantToSheathe || ws == State::kSheathing) return;
+				if (ws == State::kSheathed) {
+					RollBackDrawWindow(player, weapon);
+					return;
+				}
+				auto* ui = RE::UI::GetSingleton();
+				const bool paused = ui && ui->GameIsPaused();
+				if (!paused && a_ticksLeft <= 0 && ws == State::kDrawn) {
+					ScheduleRestore(a_id, "draw recovery", 0, false);
+					return;
+				}
+				if (!paused && a_ticksLeft <= -15) {
+					g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
+					return;
+				}
+				// Check in short unpaused ticks so a normal restore retires the watchdog promptly.
+				AddDelayedTask(100, [a_id, a_seq, next = a_ticksLeft - !paused] { CheckDrawRecovery(a_id, a_seq, next); });
+			}
+
 			std::optional<bool> TryNotify(RE::IAnimationGraphManagerHolder* a_this, const RE::BSFixedString& a_eventName)
 			{
 				if (GetPlacementMode() != PlacementMode::StandaloneBack || !g_tracked) {
@@ -1840,6 +1887,7 @@ namespace GripSwitch
 							: static_cast<std::int32_t>(weap->weaponData.animationType.get());
 						const auto weapId = weap->GetFormID();
 						++g_backDrawSeq;
+						const auto windowSeq = ++g_backDrawWindowSeq;
 						g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 2500, std::memory_order_release);
 						player->SetGraphVariableInt("iGripSwitchMode", 0);
 						player->SetGraphVariableInt("iRightHandType", twoHand);
@@ -1847,18 +1895,16 @@ namespace GripSwitch
 						Diag::Trace("{}: set 2H graph vars ({}) before '{}'",
 							isSheatheEvt ? "back-sheathe" : "back-draw", twoHand, a_eventName.c_str());
 						const bool ok = g_playerNotifyAnimGraph(a_this, a_eventName);
-						AddDelayedTask(100, [weapId, expectedUnchanged = ws] {
-							if (GetPlacementMode() != PlacementMode::StandaloneBack || g_tracked != weapId) return;
+						AddDelayedTask(100, [weapId, windowSeq, expectedUnchanged = ws, watchDraw = isDrawEvt && ok] {
+							if (!HasWindow(windowSeq) || GetPlacementMode() != PlacementMode::StandaloneBack || g_tracked != weapId) return;
 							auto* p = RE::PlayerCharacter::GetSingleton();
 							auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weapId);
 							if (p && w && p->GetEquippedObject(false) == w &&
 								p->AsActorState()->GetWeaponState() == expectedUnchanged) {
-								g_allowTwoHandDrawUntilMs.store(0, std::memory_order_release);
-								const auto oneHandInt = static_cast<std::int32_t>(OneHandAnimType(w));
-								p->SetGraphVariableInt("iGripSwitchMode", 1);
-								p->SetGraphVariableInt("iRightHandType", oneHandInt);
-								p->SetGraphVariableInt("iRightHandEquipped", oneHandInt);
+								RollBackDrawWindow(p, w);
+								return;
 							}
+							if (watchDraw) CheckDrawRecovery(weapId, windowSeq, 24);
 						});
 						return ok;
 					}
@@ -2107,6 +2153,7 @@ namespace GripSwitch
 							if (directBackDraw) {
 								auto* ui = RE::UI::GetSingleton();
 								const bool menuPaused = ui && ui->GameIsPaused();
+								++g_backDrawWindowSeq;
 								g_allowTwoHandDrawUntilMs.store(
 									menuPaused ? (std::numeric_limits<std::uint64_t>::max)() : (::GetTickCount64() + 1500),
 									std::memory_order_release);
@@ -2530,7 +2577,9 @@ namespace GripSwitch
 					}
 					if (!firePendingSheathe && g_tracked == id && GetPlacementMode() == PlacementMode::StandaloneBack &&
 						g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) != 0) {
-						StandaloneBackDraw::ScheduleRestore(id, std::string(a_event->tag.c_str()), 0, true);
+						if (!StandaloneBackDraw::g_skipBackDrawEventRestoreForTest.load(std::memory_order_acquire)) {
+							StandaloneBackDraw::ScheduleRestore(id, std::string(a_event->tag.c_str()), 0, true);
+						}
 					} else if (!firePendingSheathe && IsSwitchableTwoHand(weap) &&
 						g_allowTwoHandDrawUntilMs.load(std::memory_order_acquire) == 0) {
 						ScheduleLocomotionRefresh(id, g_tracked == id, 40);
@@ -2547,7 +2596,9 @@ namespace GripSwitch
 						if (allowUntil == (std::numeric_limits<std::uint64_t>::max)()) {
 							g_allowTwoHandDrawUntilMs.store(::GetTickCount64() + 2500, std::memory_order_release);
 						}
-						StandaloneBackDraw::ScheduleRestore(id, "weaponDraw", 100, false);
+						if (!StandaloneBackDraw::g_skipBackDrawEventRestoreForTest.load(std::memory_order_acquire)) {
+							StandaloneBackDraw::ScheduleRestore(id, "weaponDraw", 100, false);
+						}
 					}
 				} else if (g_deferredAutoGrip.load(std::memory_order_acquire) && g_armed.load() == id && g_tracked == 0) {
 					const auto defSeq = g_deferredAutoGripSeq.load(std::memory_order_acquire);
@@ -3943,6 +3994,11 @@ namespace GripSwitch
 				const auto previousPlacement = GetPlacementMode();
 				Settings::Get().sheathOnHip = *static_cast<const bool*>(a_message->data);
 				RefreshSheathedPlacement(previousPlacement);
+			}
+			break;
+		case GripSwitchIPC::kSuppressBackDrawRestore:
+			if (a_message->data && a_message->dataLen == sizeof(bool)) {
+				StandaloneBackDraw::g_skipBackDrawEventRestoreForTest.store(*static_cast<const bool*>(a_message->data), std::memory_order_release);
 			}
 			break;
 		default:

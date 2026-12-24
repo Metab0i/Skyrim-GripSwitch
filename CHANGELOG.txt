@@ -1,3 +1,7 @@
+v2.1.13
+
+- Fixed weapons getting stuck in the two-handed holding pose after drawing from the back in one-handed grip when the animation restore callback is missed.
+
 v2.1.12
 
 - Fixed manual return to two-handed grip replaying the draw animation and briefly dropping combat or sheathe inputs with an offhand spell equipped.

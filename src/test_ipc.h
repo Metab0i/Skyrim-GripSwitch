@@ -15,6 +15,7 @@ namespace GripSwitchIPC
 		kClearRemembered = 4,
 		kSimMenuClick = 5,
 		kToggleSheathOnHip = 6,
+		kSuppressBackDrawRestore = 7,
 	};
 
 	struct TestSettings

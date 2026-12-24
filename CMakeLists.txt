@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(GripSwitch VERSION 2.1.12 LANGUAGES CXX)
+project(GripSwitch VERSION 2.1.13 LANGUAGES CXX)
 
 include(FetchContent)
 

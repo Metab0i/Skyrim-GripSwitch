@@ -7057,6 +7057,51 @@ namespace GripSwitchTests
 				}
 			} });
 
+			suite.push_back({ "55_back_draw_recovery", [](TestContext& t) {
+				auto suppressRestore = [](bool suppress) {
+					RunOnGameThread([=]() mutable {
+						SKSE::GetMessagingInterface()->Dispatch(GripSwitchIPC::kSuppressBackDrawRestore,
+							&suppress, sizeof(suppress), GripSwitchIPC::kPluginName);
+					});
+				};
+				SetSettings(false, false, false, true, false);
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				DrawAndWait(true);
+				ToggleGrip();
+				SettleMs(500);
+				for (const bool missed : { false, true }) {
+					DrawAndWait(false);
+					SettleMs(400);
+					const auto mark = EventMark();
+					{
+						struct RestoreCallbacks {
+							decltype(suppressRestore)& set;
+							~RestoreCallbacks() { set(false); }
+						} restoreCallbacks{ suppressRestore };
+						suppressRestore(missed);
+						DrawAndWait(true);
+						if (missed) {
+							const auto before = CaptureState();
+							const auto& graph = before.isFirstPerson ? before.graph1P : before.graph3P;
+							t.Check(graph.mode == 0 && graph.rt == 5, "fault injection did not leave temporary 2H graph values");
+						}
+						SettleMs(missed ? 4500 : 1500);
+					}
+					const auto state = CaptureState();
+					const auto events = GetEventsSnapshot();
+					bool backDraw = false;
+					for (auto i = mark; i < events.size(); ++i) {
+						backDraw |= events[i].tag == "BeginWeaponDraw" && events[i].rt == 5;
+					}
+					const std::string label = missed ? "missing restore: " : "normal restore: ";
+					t.Check(backDraw && state.weaponState == static_cast<int>(RE::WEAPON_STATE::kDrawn) &&
+						state.modState.tracked == kIronGreatsword, label + "did not exercise a tracked standalone back-draw");
+					const auto& graph = state.isFirstPerson ? state.graph1P : state.graph3P;
+					t.Check(graph.mode == 1 && graph.rt == 1 && graph.re == 1,
+						label + "drawn graph did not recover to one-handed grip");
+				}
+			} });
+
 			return suite;
 		}
 
