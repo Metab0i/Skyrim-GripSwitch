@@ -34,9 +34,11 @@ After changing behaviors, deploy the generated patch and rerun Nemesis/Pandora o
 
 ## Test and diagnose
 
+Drive GripSwitch bug reproductions through the in-game harness, not desktop automation, OS key injection, or manual play. Extend the harness if it cannot reproduce the action.
+
 Use Vortex `Mod Dev (AI)`, never the gameplay profile or save. Run `python tests/run_tests.py --stage` to build `build/vortex/GripSwitch Dev.zip` (runtime, behaviors, IED/SDS assets) and `GripSwitch Tests.zip` (test DLL only). Import or replace the respective Vortex mods, enable them only on dev, and deploy. Disable the release copy on dev; leave it alone on gameplay. Never write into deployed `Data` or edit a staged file in place: Vortex hardlinks can share the same bytes across profiles.
 
-The runner checks Vortex's deployment manifest and compares deployed artifacts to the generated archives. Confirm the dev profile is active before passing `--dev-profile-active`; the manifest does not identify profiles. With Steam already running, the runner launches SKSE with temporary `GRIPSWITCH_TEST_CFG` outside `Data`. It refuses to stop an existing game; normal Vortex launches leave the tests dormant. Select an exact test save in open terrain; override paths with `--skyrim-dir` and `--saves-dir`.
+Confirm `Mod Dev (AI)` is active before passing `--dev-profile-active`: the deployment manifest verifies files, not the profile. Start Steam, select an exact dev save in open terrain, and let the runner launch SKSE with its temporary `GRIPSWITCH_TEST_CFG` outside `Data`. Normal launches leave the tests dormant. Override paths with `--skyrim-dir` and `--saves-dir`.
 
 ```text
 python tests/run_tests.py --list-saves
@@ -47,8 +49,11 @@ python tests/run_tests.py --stage --ied-preset both
 python tests/run_tests.py --dev-profile-active --save "<name>" --ied-preset hips --filter ied_hip_regressions
 ```
 
-- Start with `--filter` (comma-separated substrings); broaden for shared equip/graph changes. The default full tier expands applicable cases into 3P, `_1p`, and `_moving`. `--rerun-failed` still needs `--save` and overrides tier/filter; it reruns recorded failures, not unrun cases. No suite timeout; `complete: false` in `tests/results.json` is not a pass.
+- **Reproduce:** Select the nearest case with `--filter` (comma-separated substrings) and `--fail-fast`. If needed, add a focused `TestCase` to `BuildTestSuite()` in `tests/plugin/test_runner.cpp`, set up its own equipment and settings, then rebuild, stage, and redeploy. Full tier adds applicable 1P and moving variants; smoke runs a fixed 3P selection. `--rerun-failed` needs `--save`, overrides tier/filter, and reruns recorded failures only.
+- **Drive:** Use existing equip, grip, draw, and movement helpers. Use `RunOnGameThread` for engine access. For input bugs, feed harness `ButtonEvent`s to the relevant native handler, as in `53_ied_ready_weapon_burst`; IPC shortcuts like `ToggleGrip` and `kSimMenuClick` do not exercise keyboard or menu dispatch.
+- **Observe:** Use `SettleMs` for stable state and `EventMark`/`WaitForEvent` for transitions instead of fixed sleeps. Assert the action and its outcome with `TestContext` and `CaptureState`; for timing bugs, capture the transition rather than waiting it out. Diagnose with failure snapshots and wait hotspots in `tests/results.json` and the SKSE logs.
+- **Shut down:** Omit `--no-exit`. The runner has no suite timeout and waits for Skyrim to exit. If you interrupt a run, it hangs, or you intentionally leave it open to inspect state, close the Skyrim process you launched and verify it exited before rerunning or handing off. Try a graceful close first; terminate only your confirmed test PID if unresponsive. Never stop a pre-existing game. Missing or incomplete results are not a pass.
 - For an IED run, enable only the matching `GripSwitch Tests IED back` or `hips` overlay on dev. Set it to win both file conflicts against IED and deploy before running. Disable it and deploy again before ordinary play or testing without an override. `both` builds both overlays; run each separately. IED cases can log a skip but report `PASS`; check `GripSwitchTests.log`.
 - Legacy migration: check Vortex ownership before removing old loose test files or restoring an affected mod from its archive. If SDS is customized, merge the bundled `[2HSword]` and `[2HAxe]` sections in a dev-only Vortex override.
 - Read `GripSwitchTests.log` and `GripSwitch.log` under `Documents/My Games/Skyrim Special Edition/SKSE/`. For `F4` dumps, enable `[General]` → `bDebugLogging = true` in a dev-only GripSwitch INI override. Inspect draw begin/attach/complete events and clips, not just final idle.
-- Assert actions as well as state: swing/block/cast, one hit per swing, model in the right hand/node. Exercise the actual input path for timing or menu bugs. Inspect placement screenshots for clipping and overlap across favorited, single/dual-equipped, and outfit cases. Preset runs write to `tests/screenshots/<timestamp>/<preset>/`; `--screenshots <dir>` changes the root. Pillow enables PNG contact sheets.
+- Inspect placement screenshots for clipping and overlap across favorited, single/dual-equipped, and outfit cases. Preset runs write to `tests/screenshots/<timestamp>/<preset>/`; `--screenshots <dir>` changes the root. Pillow enables PNG contact sheets.
