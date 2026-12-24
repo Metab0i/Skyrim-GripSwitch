@@ -1,3 +1,8 @@
+v2.1.14
+
+- Fixed switching back to two-handed grip while moving with a shield or dagger in the offhand.
+- Fixed a favorited greatsword overlapping an equipped left-hand warhammer in the IED Back preset.
+
 v2.1.13
 
 - Fixed weapons getting stuck in the two-handed holding pose after drawing from the back in one-handed grip when the animation restore callback is missed.

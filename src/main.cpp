@@ -1315,7 +1315,7 @@ namespace GripSwitch
 							}
 						}
 						auto waitAndRevert = std::make_shared<std::function<void(int)>>();
-						*waitAndRevert = [id, seq, isSpell, waitAndRevert](int retriesLeft) {
+						*waitAndRevert = [id, seq, waitAndRevert](int retriesLeft) {
 							if (g_pendingRevertSeq.load(std::memory_order_acquire) != seq || g_armed.load() != id) {
 								return;
 							}
@@ -1324,13 +1324,10 @@ namespace GripSwitch
 							const bool leftGone = p->GetEquippedObject(true) == nullptr &&
 							                      p->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand] == nullptr;
 							const bool drawn = p->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn;
-							std::int32_t st = 0;
-							p->GetGraphVariableInt("iState", st);
-							const bool leftStateBusy = (st == 6 || st == 9 || st == 10);
-							// With the solo draw suppressed, the spell graph can retain its magic idle state.
-							if ((leftGone && drawn && (isSpell || !leftStateBusy)) || retriesLeft <= 0) {
-								Diag::Trace("toggle 1H->2H: left unequip settled (leftGone={} drawn={} iState={} rem={}), reverting",
-									leftGone, drawn, st, retriesLeft);
+							// Suppressing the solo draw can leave the old graph state until the grip transition.
+							if ((leftGone && drawn) || retriesLeft <= 0) {
+								Diag::Trace("toggle 1H->2H: left unequip settled (leftGone={} drawn={} rem={}), reverting",
+									leftGone, drawn, retriesLeft);
 								Disable("toggle", false, true);
 								return;
 							}
