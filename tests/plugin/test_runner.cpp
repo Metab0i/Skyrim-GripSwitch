@@ -6947,6 +6947,116 @@ namespace GripSwitchTests
 				}
 			} });
 
+			suite.push_back({ "54_manual_g_revert_no_redraw", [](TestContext& t) {
+				auto pressG = [] {
+					RunOnGameThread([] {
+						auto* input = RE::BSInputDeviceManager::GetSingleton();
+						for (const bool down : { true, false }) {
+							auto* button = RE::ButtonEvent::Create(RE::INPUT_DEVICE::kKeyboard, "", 0x22,
+								down ? 1.0f : 0.0f, down ? 0.0f : 0.05f);
+							RE::InputEvent* event = button;
+							input->SendEvent(&event);
+							delete button;
+						}
+					});
+				};
+				enum class Probe { Redraw, Attack, Block, Sheathe };
+				auto button = [](Probe probe, bool down, float held) {
+					RunOnGameThread([=] {
+						auto* pc = RE::PlayerControls::GetSingleton();
+						auto* events = RE::UserEvents::GetSingleton();
+						const bool ready = probe == Probe::Sheathe;
+						const bool block = probe == Probe::Block;
+						auto* event = RE::ButtonEvent::Create(ready ? RE::INPUT_DEVICE::kKeyboard : RE::INPUT_DEVICE::kMouse,
+							ready ? events->readyWeapon : block ? events->leftAttack : events->rightAttack,
+							ready ? 0x13 : block ? 1 : 0, down ? 1.0f : 0.0f, held);
+						if (ready) {
+							auto* handler = pc->readyWeaponHandler;
+							if (handler->IsInputEventHandlingEnabled() && handler->CanProcess(event)) handler->ProcessButton(event, &pc->data);
+						} else {
+							auto* handler = pc->attackBlockHandler;
+							if (handler->CanProcess(event)) {
+								handler->UpdateHeldStateActive(event);
+								handler->ProcessButton(event, &pc->data);
+							}
+						}
+						delete event;
+					});
+				};
+				auto combat = [&](Probe probe) {
+					const auto mark = EventMark();
+					button(probe, true, 0.0f);
+					for (int i = 1; i <= 3; ++i) {
+						SleepMs(35);
+						button(probe, true, i * 0.035f);
+					}
+					SleepMs(35);
+					button(probe, false, 0.14f);
+					return probe == Probe::Block ? WaitForEvent("blockStartOut", 700, mark) :
+						(WaitForEvent("weaponSwing", 700, mark) || WaitForEvent("HitFrame", 100, mark));
+				};
+				auto trial = [&](bool withSpell, Probe probe) {
+				SetSettings(false, false, false, true, false);
+				EquipItemAndWait(kIronGreatsword, kBothHandsSlot);
+				DrawAndWait(true);
+				pressG();
+				SettleMs(500);
+				const auto before = CaptureState();
+				const auto& graph = before.isFirstPerson ? before.graph1P : before.graph3P;
+				t.Check(graph.mode == 1 && before.leftForm == 0, "G did not enter right-only 1H grip");
+				if (graph.mode != 1 || before.leftForm != 0) return;
+				if (withSpell) {
+					EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
+					t.Check(CaptureState().leftForm == kFlamesSpell, "Flames was not equipped for the manual revert trial");
+				}
+				const auto mark = EventMark();
+				pressG();
+				if (probe == Probe::Attack || probe == Probe::Block) {
+					SleepMs(35);
+					const auto label = std::string(withSpell ? "Flames: " : "empty offhand: ") +
+						(probe == Probe::Block ? "block" : "attack");
+					t.Check(combat(probe), label + " failed immediately after G");
+					SettleMs(1400);
+					t.Check(combat(probe), label + " failed in settled 2H control");
+					return;
+				}
+				if (probe == Probe::Sheathe) {
+					SleepMs(35);
+					button(probe, true, 0.0f);
+					SleepMs(100);
+					button(probe, false, 0.1f);
+					const auto deadline = NowMs() + 1200;
+					while (NowMs() < deadline && GetWeaponState() != RE::WEAPON_STATE::kSheathed) SleepMs(15);
+					t.Check(GetWeaponState() == RE::WEAPON_STATE::kSheathed, "immediate Ready Weapon input did not sheathe");
+					return;
+				}
+				bool drew = false;
+				bool reverted = false;
+				const auto deadline = NowMs() + 700;
+				while (NowMs() < deadline) {
+					const auto state = CaptureState();
+					const auto& active = state.isFirstPerson ? state.graph1P : state.graph3P;
+					reverted |= active.mode == 0 && active.rt == 5 && active.lt == 5;
+					drew |= ClipsContainAny(state.graph3P.clips, { "2hm_equip", "2hw_equip", "2hc_equip" }) ||
+						ClipsContainAny(state.graph1P.clips, { "2hm_equip", "2hw_equip", "2hc_equip" });
+					SleepMs(15);
+				}
+				const auto events = GetEventsSnapshot();
+				for (auto i = mark; i < events.size(); ++i) {
+					drew |= events[i].tag == "weaponDraw" || events[i].tag == "WeapEquip_Out" ||
+						events[i].tag == "WeapEquip_OutMoving";
+				}
+				t.Check(reverted, "second G press did not restore native 2H grip");
+				t.Check(!drew, "manual G revert replayed the draw animation");
+				};
+				for (const bool withSpell : { false, true }) {
+					for (const auto probe : { Probe::Redraw, Probe::Attack, Probe::Block, Probe::Sheathe }) {
+						ResetPlayerClean();
+						trial(withSpell, probe);
+					}
+				}
+			} });
+
 			return suite;
 		}
 

@@ -735,13 +735,13 @@ namespace GripSwitch
 		std::atomic<std::uint64_t> g_pendingSheatheUntilMs{ 0 };
 
 		void ScheduleLocomotionRefresh(RE::FormID a_weapId, bool a_expectOneHand, int a_delayMs = 50,
-			bool a_allowDrawing = false, bool a_preserveAttack = false)
+			bool a_allowDrawing = false, bool a_preserveAttack = false, bool a_allowForceEquip = true)
 		{
 			static std::atomic<std::uint64_t> locoRefreshSeq{ 0 };
 			const auto seq = ++locoRefreshSeq;
 			auto finish = []() {};
 			auto step = std::make_shared<std::function<void(int)>>();
-			*step = [a_weapId, a_expectOneHand, a_allowDrawing, a_preserveAttack, seq, step, finish,
+			*step = [a_weapId, a_expectOneHand, a_allowDrawing, a_preserveAttack, a_allowForceEquip, seq, step, finish,
 				     triedSoftRestart = false, attackWaitsLeft = 20](int retriesLeft) mutable {
 				if (locoRefreshSeq.load(std::memory_order_acquire) != seq) {
 					return;
@@ -810,7 +810,7 @@ namespace GripSwitch
 					}
 					p->NotifyAnimationGraph(a_expectOneHand ? "GripSwitchTo1H" : "GripSwitchTo2H");
 					// A locomotion-only restart can select the right stance without replaying draw.
-					const bool softRestart = a_preserveAttack && !std::exchange(triedSoftRestart, true);
+					const bool softRestart = !a_allowForceEquip || (a_preserveAttack && !std::exchange(triedSoftRestart, true));
 					if (!a_expectOneHand && !softRestart) {
 						p->NotifyAnimationGraph("WeapOutLeftReplaceForceEquip");
 					}
@@ -1038,7 +1038,7 @@ namespace GripSwitch
 			}
 		}
 
-		bool Revert(const char* a_reason, bool a_preserveAttack)
+		bool Revert(const char* a_reason, bool a_preserveAttack, bool a_manual)
 		{
 			if (!g_tracked) {
 				RestoreProcessEquipSlots(RE::PlayerCharacter::GetSingleton(), nullptr);
@@ -1106,18 +1106,19 @@ namespace GripSwitch
 				}
 				if (!sheathed) {
 					player->NotifyAnimationGraph("GripSwitchTo2H");
-					AddDelayedTask(200, [id, a_preserveAttack] {
+					AddDelayedTask(200, [id, a_preserveAttack, a_manual] {
 						if (g_tracked != 0) return;
 						auto* p = RE::PlayerCharacter::GetSingleton();
 						auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(id);
 						if (!p || !w || p->GetEquippedObject(false) != w) return;
 						const auto ws2 = p->AsActorState()->GetWeaponState();
 						if (ws2 == RE::WEAPON_STATE::kDrawn &&
-						    (!a_preserveAttack || p->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone)) {
+						    (!(a_preserveAttack || a_manual) || p->AsActorState()->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone) &&
+						    (!a_manual || (!p->IsBlocking() && HasMismatchedGripStateMachine(p, 0)))) {
 							p->NotifyAnimationGraph("GripSwitchTo2H");
 						}
 					});
-					ScheduleLocomotionRefresh(id, false, a_preserveAttack ? 200 : 40, true, a_preserveAttack);
+					ScheduleLocomotionRefresh(id, false, a_preserveAttack ? 200 : 40, true, a_preserveAttack || a_manual, !a_manual);
 				}
 				Diag::Trace("grip off: {:08X} restored to 2H (type={}), mode=0 ({})", id, twoHand, a_reason);
 				Notify("Two-handed stance restored");
@@ -1133,9 +1134,9 @@ namespace GripSwitch
 			return true;
 		}
 
-		void Disable(const char* a_reason, bool a_preserveAttack = false)
+		void Disable(const char* a_reason, bool a_preserveAttack = false, bool a_manual = false)
 		{
-			if (g_armed.exchange(0) && !Revert(a_reason, a_preserveAttack)) {
+			if (g_armed.exchange(0) && !Revert(a_reason, a_preserveAttack, a_manual)) {
 				Notify("Two-handed grip");
 			}
 		}
@@ -1301,8 +1302,16 @@ namespace GripSwitch
 							bound->GetName(), bound->GetFormID(), isSpell);
 						RE::ActorEquipManager::GetSingleton()->UnequipObject(
 							player, bound, leftExtra, 1, unequipSlot, false, true, false, false);
-						if (isSpell) {
+						if (auto* spell = leftObj->As<RE::SpellItem>()) {
+							if (player->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand] == spell) {
+								player->DeselectSpell(spell);
+							}
 							player->SetGraphVariableBool("bMLh_Ready", false);
+							if (!player->GetEquippedObject(true) &&
+							    !player->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand]) {
+								Disable("toggle", false, true);
+								return true;
+							}
 						}
 						auto waitAndRevert = std::make_shared<std::function<void(int)>>();
 						*waitAndRevert = [id, seq, isSpell, waitAndRevert](int retriesLeft) {
@@ -1311,24 +1320,17 @@ namespace GripSwitch
 							}
 							auto* p = RE::PlayerCharacter::GetSingleton();
 							if (!p) return;
-							if (isSpell && retriesLeft == 22) {
-								if (auto* lm = p->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand]) {
-									if (auto* sp = lm->As<RE::SpellItem>()) {
-										p->DeselectSpell(sp);
-										p->SetGraphVariableBool("bMLh_Ready", false);
-									}
-								}
-							}
 							const bool leftGone = p->GetEquippedObject(true) == nullptr &&
 							                      p->GetActorRuntimeData().selectedSpells[RE::Actor::SlotTypes::kLeftHand] == nullptr;
 							const bool drawn = p->AsActorState()->GetWeaponState() == RE::WEAPON_STATE::kDrawn;
 							std::int32_t st = 0;
 							p->GetGraphVariableInt("iState", st);
 							const bool leftStateBusy = (st == 6 || st == 9 || st == 10);
-							if ((leftGone && drawn && !leftStateBusy) || retriesLeft <= 0) {
+							// With the solo draw suppressed, the spell graph can retain its magic idle state.
+							if ((leftGone && drawn && (isSpell || !leftStateBusy)) || retriesLeft <= 0) {
 								Diag::Trace("toggle 1H->2H: left unequip settled (leftGone={} drawn={} iState={} rem={}), reverting",
 									leftGone, drawn, st, retriesLeft);
-								Disable("toggle");
+								Disable("toggle", false, true);
 								return;
 							}
 							AddDelayedTask(40, [waitAndRevert, retriesLeft] { (*waitAndRevert)(retriesLeft - 1); });
@@ -1337,7 +1339,7 @@ namespace GripSwitch
 						return true;
 					}
 				}
-				Disable("toggle");
+				Disable("toggle", false, true);
 				return true;
 			}
 
@@ -3092,6 +3094,10 @@ namespace GripSwitch
 			if ((g_tracked || g_leftTracked) && a_eventName == "WeapSoloEquip" && !g_inRangedEquip) {
 				if (g_inLeftUnequip) {
 					Diag::Trace("suppressed 'WeapSoloEquip' during left-hand 2H unequip");
+					return true;
+				}
+				if (g_revertingTo2H.load(std::memory_order_acquire)) {
+					Diag::Trace("suppressed 'WeapSoloEquip' during manual return to 2H");
 					return true;
 				}
 				if (g_tracked && g_autoSwitched && Settings::Get().autoGripSwitch && !g_leftTracked) {
