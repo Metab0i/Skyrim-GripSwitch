@@ -2099,7 +2099,18 @@ namespace GripSwitchTests
 				DrawAndWait(true);
 
 				ToggleGrip();
-				SettleMs(500);
+				const auto deadline = NowMs() + 2000;
+				bool drawSettled = false;
+				do {
+					const auto s = CaptureState();
+					drawSettled = s.weaponState == static_cast<int>(RE::WEAPON_STATE::kDrawn) && s.graph3P.mode == 1 &&
+						!ClipsContainAny(s.graph3P.clips, { "_equip" }) &&
+						(!s.isFirstPerson || !ClipsContainAny(s.graph1P.clips, { "_equip" }));
+					if (drawSettled) break;
+					SleepMs(15);
+				} while (NowMs() < deadline);
+				t.Check(drawSettled, "manual 1H back: initial draw did not settle");
+				if (!drawSettled) return;
 				t.CheckSheatheAndUnsheathe("manual 1H back standing", true, false, false);
 				t.CheckSheatheAndUnsheathe("manual 1H back running", true, false, true);
 				t.CheckCanSwing("manual 1H back after running draw", true);
@@ -4073,6 +4084,14 @@ namespace GripSwitchTests
 				t.CheckCanBlock("Dual2H auto-revert 2H block");
 
 				// D. Unequip right 2H while dual-wielding -> Fist (R) + 2H (L)
+				// Earlier running probes can carry the player out of the clear attack area.
+				if (g_locomotionMode && g_hasArenaOrigin) {
+					RunOnGameThread([] {
+						if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+							player->SetPosition(g_arenaOrigin, true);
+						}
+					});
+				}
 				EquipItemAndWait(kIronGreatsword, kLeftHandSlot);
 				SettleMs(400);
 				UnequipItemAndWait(kIronWarhammer, kRightHandSlot);
@@ -7008,6 +7027,20 @@ namespace GripSwitchTests
 				if (withSpell) {
 					EquipSpellAndWait(kFlamesSpell, kLeftHandSlot);
 					t.Check(CaptureState().leftForm == kFlamesSpell, "Flames was not equipped for the manual revert trial");
+				}
+				if (probe == Probe::Redraw) {
+					const auto settleDeadline = NowMs() + 2000;
+					for (;;) {
+						const auto state = CaptureState();
+						if (state.weaponState == static_cast<int>(RE::WEAPON_STATE::kDrawn) &&
+							!ClipsContainAny(state.graph3P.clips, { "_equip" }) &&
+							!ClipsContainAny(state.graph1P.clips, { "_equip" })) break;
+						if (NowMs() >= settleDeadline) {
+							t.Check(false, "manual G redraw probe: setup equip animation did not settle");
+							return;
+						}
+						SleepMs(15);
+					}
 				}
 				const auto mark = EventMark();
 				pressG();
