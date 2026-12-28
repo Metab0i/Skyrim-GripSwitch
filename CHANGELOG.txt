@@ -1,3 +1,7 @@
+v2.1.16
+
+- Stabilized the in-game tests for back sheathing, manual grip reverts, and moving offhand attacks. No gameplay changes from v2.1.15.
+
 v2.1.15
 
 - Fixed native two-handed weapons staying in hand when switching from first to third person just after starting to sheathe.
