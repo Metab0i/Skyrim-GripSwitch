@@ -731,9 +731,32 @@ namespace GripSwitch
 			});
 		}
 
+		bool ContainsCaseInsensitive(const char* a_haystack, const char* a_needle)
+		{
+			if (!a_haystack || !a_needle || !*a_needle) return false;
+			for (const char* h = a_haystack; *h; ++h) {
+				const char* p = h;
+				const char* q = a_needle;
+				while (*p && *q && std::tolower(static_cast<unsigned char>(*p)) == std::tolower(static_cast<unsigned char>(*q))) {
+					++p;
+					++q;
+				}
+				if (!*q) return true;
+			}
+			return false;
+		}
+
+		bool HasActiveWeaponTransitionClip(RE::Actor* a_player, bool a_thirdPersonOnly)
+		{
+			return HasActiveClip(a_player, [](const char* a_name) {
+				return ContainsCaseInsensitive(a_name, "_equip") || ContainsCaseInsensitive(a_name, "_unequip");
+			}, a_thirdPersonOnly);
+		}
+
 
 		std::atomic<std::uint64_t> g_suppressMoveStartUntilMs{ 0 };
 		std::atomic<std::uint64_t> g_pendingSheatheUntilMs{ 0 };
+		std::atomic<std::uint64_t> g_nativeSheatheSeq{ 0 };
 
 		void ScheduleLocomotionRefresh(RE::FormID a_weapId, bool a_expectOneHand, int a_delayMs = 50,
 			bool a_allowDrawing = false, bool a_preserveAttack = false, bool a_allowForceEquip = true)
@@ -2390,7 +2413,9 @@ namespace GripSwitch
 
 		void DispatchQueuedSheathe(RE::FormID a_id, bool a_isLeft, std::uint64_t a_until)
 		{
-			if (g_pendingSheatheUntilMs.load(std::memory_order_acquire) != a_until || ::GetTickCount64() >= a_until) return;
+			const auto pending = g_pendingSheatheUntilMs.load(std::memory_order_acquire);
+			if (pending != a_until) return;
+			if (::GetTickCount64() >= a_until) return;
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			auto* equipped = player ? player->GetEquippedObject(a_isLeft) : nullptr;
 			if (!equipped || equipped->GetFormID() != a_id) return;
@@ -2403,6 +2428,39 @@ namespace GripSwitch
 			if (g_pendingSheatheUntilMs.compare_exchange_strong(a_until, 0, std::memory_order_acq_rel)) {
 				Diag::Trace("rapid-sheathe: dispatching queued sheathe");
 				player->DrawWeaponMagicHands(false);
+			}
+		}
+
+		void ResumeNativeSheatheInThirdPerson(RE::FormID a_id, RE::BSFixedString a_event, std::uint64_t a_seq,
+			std::uint64_t a_until, bool a_cleanThirdPerson = false)
+		{
+			if (g_nativeSheatheSeq.load(std::memory_order_acquire) != a_seq || ::GetTickCount64() >= a_until) return;
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* equipped = player ? player->GetEquippedObject(false) : nullptr;
+			if (!equipped || equipped->GetFormID() != a_id || player->GetEquippedObject(true) != equipped ||
+				g_tracked || g_leftTracked || player->IsInKillMove() ||
+				player->AsActorState()->GetWeaponState() != RE::WEAPON_STATE::kSheathing) return;
+			if (auto* ui = RE::UI::GetSingleton(); ui && ui->GameIsPaused()) return;
+
+			bool equipping = false;
+			const bool nativeThirdPersonSheathe = HasActiveClip(player, [&equipping](const char* a_name) {
+				equipping |= ContainsCaseInsensitive(a_name, "_equip");
+				return ContainsCaseInsensitive(a_name, "_unequip");
+			}, true);
+			if (nativeThirdPersonSheathe) return;
+			auto* camera = RE::PlayerCamera::GetSingleton();
+			const bool cleanThirdPerson = camera && camera->IsInThirdPerson() && !equipping;
+			if (!cleanThirdPerson || !a_cleanThirdPerson) {
+				AddDelayedTask(100, [a_id, a_event, a_seq, a_until, cleanThirdPerson] {
+					ResumeNativeSheatheInThirdPerson(a_id, a_event, a_seq, a_until, cleanThirdPerson);
+				});
+				return;
+			}
+			// Leaving 1P can abandon its unequip clip without clearing kSheathing. The 3P graph
+			// can start a fresh unequip once its own weapon transitions are clear.
+			if (g_nativeSheatheSeq.compare_exchange_strong(a_seq, a_seq + 1, std::memory_order_acq_rel)) {
+				const bool accepted = g_playerNotifyAnimGraph(player, a_event);
+				Diag::Trace("pov-sheathe: replayed interrupted '{}' in third person (accepted={})", a_event.c_str(), accepted);
 			}
 		}
 
@@ -2434,6 +2492,7 @@ namespace GripSwitch
 				}
 				if (isSheathe) {
 					g_pendingSheatheUntilMs.store(0, std::memory_order_release);
+					++g_nativeSheatheSeq;
 				}
 				if (g_leftTracked) {
 					const auto leftId = g_leftTracked;
@@ -2875,20 +2934,6 @@ namespace GripSwitch
 		using ClipActivateFn = void (*)(RE::hkbClipGenerator*, const RE::hkbContext&);
 		ClipActivateFn g_clipActivate{};
 
-		bool ContainsCaseInsensitive(const char* a_haystack, const char* a_needle)
-		{
-			if (!a_haystack || !a_needle || !*a_needle) return false;
-			for (const char* h = a_haystack; *h; ++h) {
-				const char* p = h;
-				const char* q = a_needle;
-				while (*p && *q && std::tolower(static_cast<unsigned char>(*p)) == std::tolower(static_cast<unsigned char>(*q))) {
-					++p;
-					++q;
-				}
-				if (!*q) return true;
-			}
-			return false;
-		}
 
 		void OnClipGeneratorActivate(RE::hkbClipGenerator* a_this, const RE::hkbContext& a_context)
 		{
@@ -3108,14 +3153,7 @@ namespace GripSwitch
 					// The native handler leaves the settled weapon state synchronously. The graph can
 					// mark the next state settled before the transition clip has finished blending.
 					auto* camera = RE::PlayerCamera::GetSingleton();
-					if (HasActiveClip(player, [](std::string_view a_name) {
-						auto contains = [a_name](std::string_view a_part) {
-							return !std::ranges::search(a_name, a_part, [](char a, char b) {
-								return std::tolower(static_cast<unsigned char>(a)) == b;
-							}).empty();
-						};
-						return contains("_equip") || contains("_unequip");
-					}, !(camera && camera->IsInFirstPerson()))) return;
+					if (HasActiveWeaponTransitionClip(player, !(camera && camera->IsInFirstPerson()))) return;
 				}
 			}
 			g_readyWeaponProcessButton(a_this, a_event, a_data);
@@ -3138,6 +3176,7 @@ namespace GripSwitch
 			}
 			if (a_eventName == "WeapEquip" || a_eventName == "WeapSoloEquip") {
 				g_pendingSheatheUntilMs.store(0, std::memory_order_release);
+				++g_nativeSheatheSeq;
 			}
 			if ((g_tracked || g_leftTracked) && a_eventName == "WeapSoloEquip" && !g_inRangedEquip) {
 				if (g_inLeftUnequip) {
@@ -3186,6 +3225,20 @@ namespace GripSwitch
 			}
 			if (const auto result = StandaloneBackDraw::TryNotify(a_this, a_eventName)) {
 				return *result;
+			}
+			if ((a_eventName == "Unequip" || a_eventName == "Unequip_NoSound") && !g_tracked && !g_leftTracked) {
+				auto* camera = RE::PlayerCamera::GetSingleton();
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				auto* right = player ? player->GetEquippedObject(false) : nullptr;
+				if (camera && camera->IsInFirstPerson() && right && player->GetEquippedObject(true) == right &&
+					IsSwitchableTwoHand(right->As<RE::TESObjectWEAP>())) {
+					const auto id = right->GetFormID();
+					const auto seq = ++g_nativeSheatheSeq;
+					if (!g_playerNotifyAnimGraph(a_this, a_eventName)) return false;
+					const auto until = ::GetTickCount64() + 1500;
+					AddDelayedTask(100, [id, event = a_eventName, seq, until] { ResumeNativeSheatheInThirdPerson(id, event, seq, until); });
+					return true;
+				}
 			}
 			return g_playerNotifyAnimGraph(a_this, a_eventName);
 		}
@@ -3624,6 +3677,7 @@ namespace GripSwitch
 
 	void OnRevert(SKSE::SerializationInterface*)
 	{
+		++g_nativeSheatheSeq;
 		g_loadedArmed.store(0);
 		g_loadedLeftTracked.store(0);
 		ClearLeftTracked();

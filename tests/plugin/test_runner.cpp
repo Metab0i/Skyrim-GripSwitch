@@ -7057,6 +7057,189 @@ namespace GripSwitchTests
 				}
 			} });
 
+			auto native2hPov = [](TestContext& t, bool continuous) {
+				using State = RE::WEAPON_STATE;
+				auto require = [&](bool ok, const std::string& message) {
+					t.Check(ok, message);
+					return ok;
+				};
+				auto button = [](bool pov, bool down) {
+					return RunOnGameThread([=] {
+						auto* controls = RE::PlayerControls::GetSingleton();
+						auto* events = RE::UserEvents::GetSingleton();
+						const auto keyboard = RE::INPUT_DEVICE::kKeyboard;
+						const auto key = pov ? RE::ControlMap::GetSingleton()->GetMappedKey(events->togglePOV.c_str(), keyboard) : 0x13;
+						if (pov && key >= 256) return false;
+						auto* event = RE::ButtonEvent::Create(keyboard, pov ? events->togglePOV : events->readyWeapon,
+							key, down ? 1.0f : 0.0f, down ? 0.0f : 0.05f);
+						if (!event) return false;
+						bool accepted = true;
+						if (pov) {
+							// PlayerControls handles held-state dispatch for TogglePOVHandler.
+							RE::InputEvent* input = event;
+							RE::BSInputDeviceManager::GetSingleton()->SendEvent(&input);
+						} else {
+							auto* handler = controls->readyWeaponHandler;
+							accepted = handler->IsInputEventHandlingEnabled() && handler->CanProcess(event);
+							if (accepted) handler->ProcessButton(event, &controls->data);
+						}
+						delete event;
+						return accepted;
+					});
+				};
+				auto tap = [&](bool pov) {
+					const bool down = button(pov, true);
+					if (pov) SleepMs(50);
+					const bool up = button(pov, false);
+					return down && (!pov || up);
+				};
+				auto waitFor = [](auto predicate, std::uint32_t timeout) {
+					const auto deadline = NowMs() + timeout;
+					do {
+						if (predicate()) return true;
+						SleepMs(15);
+					} while (NowMs() < deadline);
+					return false;
+				};
+				auto wait = [&](auto predicate, std::uint32_t timeout) {
+					return waitFor([&] { return predicate(CaptureState()); }, timeout);
+				};
+				const auto inPov = [](bool firstPerson) {
+					return RunOnGameThread([=] {
+						auto* camera = RE::PlayerCamera::GetSingleton();
+						return camera && (firstPerson ? camera->IsInFirstPerson() : camera->IsInThirdPerson());
+					});
+				};
+				const auto thirdPersonZoomTarget = [] {
+					return RunOnGameThread([]() -> std::optional<float> {
+						auto* camera = RE::PlayerCamera::GetSingleton();
+						if (!camera || !camera->IsInThirdPerson()) return std::nullopt;
+						return static_cast<RE::ThirdPersonState*>(camera->currentState.get())->targetZoomOffset;
+					});
+				};
+				auto waitForPov = [&](bool firstPerson) {
+					return waitFor([&] { return inPov(firstPerson); }, 1000);
+				};
+				auto logSnapshot = [](std::string_view label, const StateSnapshot& s) {
+					auto names = [](const GraphSnapshot& graph) {
+						std::string out;
+						for (const auto& clip : graph.clips) {
+							if (!out.empty()) out += ',';
+							out += clip;
+						}
+						return out;
+					};
+					SKSE::log::info("POV_SHEATHE [{}] ws={} 1p={} speed={:.1f} hands={}/{} 3p=[{}] 1p=[{}]",
+						label, s.weaponState, s.isFirstPerson, s.speed, s.bones3P.weaponHand, s.bones1P.weaponHand,
+						names(s.graph3P), names(s.graph1P));
+				};
+				const bool start1p = g_firstPersonMode.load();
+				auto log = [&](std::string_view label) { logSnapshot(label, CaptureState()); };
+				auto setup = [&](const std::string& label) {
+					ResetPlayerClean();
+					SetSettings(false, false, false);
+					EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+					if (!inPov(start1p) && !require(tap(true) && waitForPov(start1p), label + ": could not establish initial POV")) return false;
+					const auto initial = CaptureState();
+					if (!require(initial.weaponState == static_cast<int>(State::kSheathed) && initial.modState.tracked == 0 &&
+						initial.modState.leftTracked == 0 && initial.rightForm == kIronWarhammer && initial.leftForm == kIronWarhammer,
+						label + ": native 2H setup")) return false;
+					StopOrResumeLocomotion();
+					return !g_locomotionMode || require(wait([](const StateSnapshot& s) { return s.speed > 40.0f; }, 1200),
+						label + ": player did not start moving");
+				};
+				auto switchPov = [&](bool from1p, State transition, const std::string& label) {
+					const auto initialZoom = from1p ? std::nullopt : thirdPersonZoomTarget();
+					if (!tap(true)) return false;
+					auto switched = [&](const StateSnapshot& s) {
+						if (s.isFirstPerson == from1p || s.weaponState != static_cast<int>(transition) ||
+							(continuous && g_locomotionMode && s.speed <= 40.0f)) return false;
+						logSnapshot(label + " after POV input", s);
+						return true;
+					};
+					bool changed = wait(switched, initialZoom ? 85 : 350);
+					if (!changed && initialZoom) {
+						const auto zoom = thirdPersonZoomTarget();
+						// From wider 3P zoom the first tap can zoom in without switching POV.
+						// Send the next native tap only if still 3P, zoom moved, and the same transition is live.
+						if (zoom && *zoom < *initialZoom && GetWeaponState() == transition && !tap(true)) return false;
+						changed = wait(switched, 265);
+					}
+					if (!changed) log(label + " missed POV switch");
+					return changed;
+				};
+				if (continuous) {
+					if (!setup("continuous POV")) return;
+					// No resets or out-of-transition camera changes between cycles.
+					for (int cycle = 1; cycle <= 6; ++cycle) {
+						std::size_t mark = 0;
+						for (bool drawing : { true, false }) {
+							const bool from1p = drawing ? start1p : !start1p;
+							const auto label = std::format("continuous cycle {} {} {} -> {}", cycle,
+								drawing ? "draw" : "sheathe", from1p ? "1P" : "3P", from1p ? "3P" : "1P");
+							if (!drawing && !require(WaitForEvent("attackStop", 1800, mark), label + ": draw did not reach attackStop")) return;
+							mark = EventMark();
+							if (!require(inPov(from1p) && tap(false), label + ": wrong starting POV or Ready Weapon input rejected")) return;
+							const auto transition = drawing ? State::kDrawing : State::kSheathing;
+							if (!require(WaitForEvent(drawing ? "BeginWeaponDraw" : "BeginWeaponSheathe", 1500, mark) &&
+								wait([=](const StateSnapshot& s) { return s.weaponState == static_cast<int>(transition); }, 300) &&
+								switchPov(from1p, transition, label), label + ": did not switch POV during the transition")) return;
+							const auto settled = drawing ? State::kDrawn : State::kSheathed;
+							if (!require(WaitForEvent(drawing ? "weaponDraw" : "WeaponSheathe", 2200, mark) && wait([=](const StateSnapshot& s) {
+								return s.weaponState == static_cast<int>(settled) && s.isFirstPerson != from1p &&
+									(s.bones3P.weaponHand > 0) == drawing && (s.bones1P.weaponHand > 0) == drawing;
+							}, 400), label + ": did not finish in the new POV with correct hand attachments")) return;
+							log(label + " complete");
+						}
+					}
+					return;
+				}
+				for (const std::string_view phase : { "control", "draw", "sheathe" }) {
+					const auto label = std::format("{} {} {}", phase, start1p ? "1P" : "3P", g_locomotionMode ? "moving" : "standing");
+					if (!setup(label)) continue;
+					const auto drawMark = EventMark();
+					if (!require(tap(false), label + ": native draw input rejected")) continue;
+					if (phase == "draw") {
+						if (!require(WaitForEvent("BeginWeaponDraw", 1500, drawMark), label + ": draw did not begin")) continue;
+						if (!require(wait([](const StateSnapshot& s) {
+							return s.weaponState == static_cast<int>(State::kDrawing) &&
+								ClipsContainAny((s.isFirstPerson ? s.graph1P : s.graph3P).clips, { "_equip" });
+						}, 300), label + ": active draw clip not observed")) continue;
+						if (!require(switchPov(start1p, State::kDrawing, label), label + ": did not switch POV during draw")) continue;
+					}
+					if (!require(wait([](const StateSnapshot& s) { return s.weaponState == static_cast<int>(State::kDrawn); }, 2000),
+						label + ": initial draw did not complete")) continue;
+					if (phase == "sheathe") {
+						if (!require(WaitForEvent("attackStop", 1800, drawMark), label + ": initial draw did not settle")) continue;
+					}
+					log(label + " before press");
+					const auto sheatheMark = EventMark();
+					if (!require(tap(false), label + ": native sheathe input rejected")) continue;
+					if (phase == "sheathe") {
+						t.Check(WaitForEvent("BeginWeaponSheathe", 1500, sheatheMark) && switchPov(start1p, State::kSheathing, label), label + ": did not switch POV during sheathe");
+					}
+					const bool sheathed = wait([](const StateSnapshot& s) {
+						return s.weaponState == static_cast<int>(State::kSheathed) && s.bones3P.weaponHand == 0 && s.bones1P.weaponHand == 0;
+					}, 2400);
+					log(label + " after press");
+					if (!require(sheathed, label + ": a single sheathe press did not stow the weapon in both POVs")) continue;
+					t.CheckRenderedModels(CaptureState(), label + " sheathed");
+					const auto redrawMark = EventMark();
+					const bool redrew = tap(false) && WaitForEvent("weaponDraw", 2000, redrawMark) && wait([](const StateSnapshot& s) {
+						return s.weaponState == static_cast<int>(State::kDrawn) && s.bones3P.weaponHand > 0 && s.bones1P.weaponHand > 0;
+					}, 2000);
+					t.Check(redrew, label + ": fresh draw failed after the sheathe");
+					if (redrew) t.Check(wait([](const StateSnapshot& s) {
+						return s.weaponState == static_cast<int>(State::kDrawn) &&
+							!ClipsContainAny(s.graph3P.clips, { "_equip" }) &&
+							(!s.isFirstPerson || !ClipsContainAny(s.graph1P.clips, { "_equip" }));
+					}, 2000), label + ": redraw did not settle or a delayed sheathe fired");
+					if (redrew) t.Check(!WaitForEvent("BeginWeaponSheathe", 50, redrawMark), label + ": an old sheathe fired during redraw");
+				}
+			};
+			suite.push_back({ "57_native_2h_pov_sheathe", [native2hPov](TestContext& t) { native2hPov(t, false); } });
+			suite.push_back({ "58_native_2h_pov_continuous", [native2hPov](TestContext& t) { native2hPov(t, true); } });
+
 			suite.push_back({ "55_back_draw_recovery", [](TestContext& t) {
 				auto suppressRestore = [](bool suppress) {
 					RunOnGameThread([=]() mutable {
@@ -7235,6 +7418,9 @@ namespace GripSwitchTests
 					continue;
 				}
 				runnable.push_back({ tc.name + "_1p", tc.fn, false, true });
+				if (tc.name == "57_native_2h_pov_sheathe" || tc.name == "58_native_2h_pov_continuous") {
+					runnable.push_back({ tc.name + "_1p_moving", tc.fn, true, true });
+				}
 			}
 			for (const auto& tc : baseSuite) {
 				if (is3POnlyIedTest(tc.name) ||
