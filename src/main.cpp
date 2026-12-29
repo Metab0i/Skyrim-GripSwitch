@@ -1119,12 +1119,15 @@ namespace GripSwitch
 				const auto twoHand = static_cast<std::int32_t>(weap->weaponData.animationType.get());
 				player->SetGraphVariableInt("iRightHandType", twoHand);
 				player->SetGraphVariableInt("iLeftHandType", twoHand);
-				player->SetGraphVariableInt("iRightHandEquipped", twoHand);
-				player->SetGraphVariableInt("iLeftHandEquipped", twoHand);
 				const auto ws = player->AsActorState()->GetWeaponState();
 				const bool sheathed = ws == RE::WEAPON_STATE::kSheathed ||
 				                      ws == RE::WEAPON_STATE::kWantToSheathe ||
 				                      ws == RE::WEAPON_STATE::kSheathing;
+				// Restore the next draw's type without marking a stowed weapon as drawn.
+				if (!sheathed) {
+					player->SetGraphVariableInt("iRightHandEquipped", twoHand);
+					player->SetGraphVariableInt("iLeftHandEquipped", twoHand);
+				}
 				if (GetPlacementMode() != PlacementMode::IedManaged) {
 					MoveSheathedWeaponNode(player, weap, false);
 				}

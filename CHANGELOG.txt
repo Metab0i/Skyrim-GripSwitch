@@ -1,3 +1,7 @@
+v2.1.17
+
+- Fixed a stale two-handed animation state after removing a torch while a grip-switched weapon is stowed, which could leave the character using a two-handed sprint pose with empty hands.
+
 v2.1.16
 
 - Stabilized the in-game tests for back sheathing, manual grip reverts, and moving offhand attacks. No gameplay changes from v2.1.15.

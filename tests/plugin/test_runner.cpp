@@ -596,6 +596,7 @@ namespace GripSwitchTests
 			std::int32_t             rt{ -1 };
 			std::int32_t             re{ -1 };
 			std::int32_t             lt{ -1 };
+			std::int32_t             le{ -1 };
 			std::int32_t             mode{ -1 };
 			std::int32_t             iState{ -1 };
 			std::vector<std::string> clips;
@@ -680,6 +681,7 @@ namespace GripSwitchTests
 			a_graph->GetGraphVariableInt("iRightHandType", gs.rt);
 			a_graph->GetGraphVariableInt("iRightHandEquipped", gs.re);
 			a_graph->GetGraphVariableInt("iLeftHandType", gs.lt);
+			a_graph->GetGraphVariableInt("iLeftHandEquipped", gs.le);
 			a_graph->GetGraphVariableInt("iGripSwitchMode", gs.mode);
 			a_graph->GetGraphVariableInt("iState", gs.iState);
 			CollectClips(a_graph, gs.clips);
@@ -889,7 +891,7 @@ namespace GripSwitchTests
 			for (const auto* g : { &a_s.graph3P, &a_s.graph1P }) {
 				auto clips = g->clips;
 				std::ranges::sort(clips);
-				k << '|' << g->rt << ',' << g->re << ',' << g->lt << ',' << g->mode << ',' << g->iState;
+				k << '|' << g->rt << ',' << g->re << ',' << g->lt << ',' << g->le << ',' << g->mode << ',' << g->iState;
 				for (const auto& c : clips) {
 					k << ',' << c;
 				}
@@ -2169,6 +2171,61 @@ namespace GripSwitchTests
 				t.CheckCanSwing("1P reverted 2H swing", false);
 				t.CheckCanBlock("1P reverted 2H block");
 				SetCamera(false);
+			} });
+
+			suite.push_back({ "sheathed_torch_revert", [](TestContext& t) {
+				using State = RE::WEAPON_STATE;
+				const auto checkStowed = [&](const StateSnapshot& s, const std::string& phase) {
+					t.Check(s.weaponState == static_cast<int>(State::kSheathed), phase + ": expected stowed weapon state");
+					const auto checkGraph = [&](const GraphSnapshot& g, const char* pov) {
+						t.Check(g.re == 0 && g.le == 0, phase + pov + ": expected stowed graph, re=" +
+						        std::to_string(g.re) + " le=" + std::to_string(g.le));
+					};
+					checkGraph(s.graph3P, " 3P");
+					checkGraph(s.graph1P, " 1P");
+				};
+				for (const bool duringSheathe : { false, true }) {
+					ResetPlayerClean();
+					SetSettings(false, true, false);
+					EquipItemAndWait(kIronWarhammer, kBothHandsSlot);
+					DrawAndWait(true);
+					EquipItemAndWait(kTorch, kLeftHandSlot);
+					const auto drawn = CaptureState();
+					t.Check(drawn.modState.tracked == kIronWarhammer && drawn.leftForm == kTorch &&
+					        drawn.weaponState == static_cast<int>(State::kDrawn), "expected drawn auto-grip with torch");
+					if (duringSheathe) {
+						DrawWeapon(false);
+						const auto deadline = NowMs() + 2000;
+						auto ws = GetWeaponState();
+						while (ws != State::kWantToSheathe && ws != State::kSheathing && ws != State::kSheathed && NowMs() < deadline) {
+							SleepMs(10);
+							ws = GetWeaponState();
+						}
+						if (ws != State::kWantToSheathe && ws != State::kSheathing) {
+							t.Check(false, "never observed a sheathe transition before torch removal; ws=" + std::to_string(static_cast<int>(ws)));
+							continue;
+						}
+					} else {
+						DrawAndWait(false);
+						checkStowed(CaptureState(), "before torch removal");
+					}
+					UnequipItemAndWait(kTorch, kLeftHandSlot);
+					const auto reverted = CaptureState();
+					t.Check(reverted.modState.tracked == 0 && reverted.rightForm == kIronWarhammer &&
+					        reverted.graph3P.mode == 0 && reverted.graph1P.mode == 0 &&
+					        reverted.graph3P.rt == 6 && reverted.graph1P.rt == 6 && reverted.leftForm != kTorch,
+					        "expected restored native 2H weapon after torch removal");
+					checkStowed(reverted, duringSheathe ? "mid-sheathe revert completed" : "settled sheathed revert");
+					if (duringSheathe) continue;
+					UnequipItemAndWait(kIronWarhammer, kBothHandsSlot);
+					const auto empty = CaptureState();
+					t.Check(empty.rightForm == 0 && empty.leftForm == 0, "expected empty hands");
+					checkStowed(empty, "empty hands");
+					EquipSpellAndWait(kHealingSpell, kRightHandSlot);
+					const auto healing = CaptureState();
+					t.Check(healing.rightForm == kHealingSpell && healing.leftForm == 0, "expected Healing selected but not drawn");
+					checkStowed(healing, "undrawn Healing");
+				}
 			} });
 
 			suite.push_back({ "07_auto_grip_torch", [](TestContext& t) {
@@ -7377,8 +7434,10 @@ namespace GripSwitchTests
 					    << "\", \"bound_fx\": " << s.boundEffectCount
 					    << ", \"bound_inv\": " << s.boundInventoryCount
 					    << ", \"rt3\": " << s.graph3P.rt << ", \"re3\": " << s.graph3P.re << ", \"lt3\": " << s.graph3P.lt
+					    << ", \"le3\": " << s.graph3P.le
 					    << ", \"mode3\": " << s.graph3P.mode << ", \"iState3\": " << s.graph3P.iState
 					    << ", \"rt1\": " << s.graph1P.rt << ", \"re1\": " << s.graph1P.re << ", \"lt1\": " << s.graph1P.lt
+					    << ", \"le1\": " << s.graph1P.le
 					    << ", \"mode1\": " << s.graph1P.mode
 					    << ", \"bones3\": {\"hand\":" << s.bones3P.weaponHand << ",\"back\":" << s.bones3P.weaponBack
 					    << ",\"backL\":" << s.bones3P.weaponBackLeft << ",\"backAxeL\":" << s.bones3P.weaponBackAxeMaceLeft
