@@ -1,3 +1,7 @@
+v2.1.18
+
+- Fixed sheathe inputs getting dropped when pressed before a weapon draw animation has finished. GripSwitch now retries the input if sheathing did not start, preserving the configured sheath placement.
+
 v2.1.17
 
 - Fixed a stale two-handed animation state after removing a torch while a grip-switched weapon is stowed, which could leave the character using a two-handed sprint pose with empty hands.

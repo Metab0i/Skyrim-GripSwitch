@@ -3707,11 +3707,10 @@ namespace GripSwitchTests
 						DrawAndWait(true);
 
 						if (li.isSpell) {
-							EquipSpell(li.id, kLeftHandSlot);
+							EquipSpellAndWait(li.id, kLeftHandSlot);
 						} else {
-							EquipItem(li.id, kLeftHandSlot);
+							EquipItemAndWait(li.id, kLeftHandSlot);
 						}
-						SleepMs(450);
 
 						// Take off everything (left-hand item AND 2H weapon)
 						if (li.isSpell) {
@@ -3728,7 +3727,7 @@ namespace GripSwitchTests
 						SetMoveVec(0.0f, 1.0f, true);
 						SleepMs(250);
 						EquipItem(kIronWarhammer, kBothHandsSlot);
-						SettleMs(1200);
+						SettleMs(2500);
 						auto stReequip = CaptureState();
 						SetMoveVec(0.0f, 0.0f, true);
 

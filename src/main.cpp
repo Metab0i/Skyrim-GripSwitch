@@ -707,7 +707,8 @@ namespace GripSwitch
 			return false;
 		}
 
-		bool HasActiveEquipClip(RE::Actor* a_player, bool a_twoHandOnly = false, bool a_weaponOnly = false)
+		bool HasActiveEquipClip(RE::Actor* a_player, bool a_twoHandOnly = false, bool a_weaponOnly = false,
+			bool a_thirdPersonOnly = false)
 		{
 			return HasActiveClip(a_player, [=](const char* a_name) {
 				std::string name(a_name);
@@ -728,7 +729,7 @@ namespace GripSwitch
 						name.find("dag_equip") != std::string::npos;
 				}
 				return name.find("equip") != std::string::npos;
-			});
+			}, a_thirdPersonOnly);
 		}
 
 		bool ContainsCaseInsensitive(const char* a_haystack, const char* a_needle)
@@ -1888,7 +1889,8 @@ namespace GripSwitch
 				AddDelayedTask(100, [a_id, a_seq, next = a_ticksLeft - !paused] { CheckDrawRecovery(a_id, a_seq, next); });
 			}
 
-			std::optional<bool> TryNotify(RE::IAnimationGraphManagerHolder* a_this, const RE::BSFixedString& a_eventName)
+			std::optional<bool> TryNotify(RE::IAnimationGraphManagerHolder* a_this, const RE::BSFixedString& a_eventName,
+				bool a_replay = false, bool a_thirdPersonOnly = false)
 			{
 				if (GetPlacementMode() != PlacementMode::StandaloneBack || !g_tracked) {
 					return std::nullopt;
@@ -1900,8 +1902,9 @@ namespace GripSwitch
 					auto* weap = RE::TESForm::LookupByID<RE::TESObjectWEAP>(g_tracked);
 					const auto ws = player ? player->AsActorState()->GetWeaponState() : RE::WEAPON_STATE::kSheathed;
 					const bool validState = isSheatheEvt
-						? ((ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kWantToSheathe) &&
-							!HasActiveEquipClip(player, false, true))
+						? ((ws == RE::WEAPON_STATE::kDrawn || ws == RE::WEAPON_STATE::kWantToSheathe ||
+							 (a_replay && ws == RE::WEAPON_STATE::kSheathing)) &&
+							!HasActiveEquipClip(player, false, true, a_thirdPersonOnly))
 						: (ws == RE::WEAPON_STATE::kSheathed || ws == RE::WEAPON_STATE::kWantToDraw);
 					if (player && weap && player->GetEquippedObject(false) == weap && validState) {
 						const auto cached2H = g_trackedTwoHandType.load(std::memory_order_acquire);
@@ -1918,12 +1921,15 @@ namespace GripSwitch
 						Diag::Trace("{}: set 2H graph vars ({}) before '{}'",
 							isSheatheEvt ? "back-sheathe" : "back-draw", twoHand, a_eventName.c_str());
 						const bool ok = g_playerNotifyAnimGraph(a_this, a_eventName);
-						AddDelayedTask(100, [weapId, windowSeq, expectedUnchanged = ws, watchDraw = isDrawEvt && ok] {
+						AddDelayedTask(100, [weapId, windowSeq, expectedUnchanged = ws, watchDraw = isDrawEvt && ok, a_replay, a_thirdPersonOnly] {
 							if (!HasWindow(windowSeq) || GetPlacementMode() != PlacementMode::StandaloneBack || g_tracked != weapId) return;
 							auto* p = RE::PlayerCharacter::GetSingleton();
 							auto* w = RE::TESForm::LookupByID<RE::TESObjectWEAP>(weapId);
 							if (p && w && p->GetEquippedObject(false) == w &&
-								p->AsActorState()->GetWeaponState() == expectedUnchanged) {
+								p->AsActorState()->GetWeaponState() == expectedUnchanged &&
+								!(a_replay && HasActiveClip(p, [](const char* name) {
+									return ContainsCaseInsensitive(name, "_unequip");
+								}, a_thirdPersonOnly))) {
 								RollBackDrawWindow(p, w);
 								return;
 							}
@@ -2414,7 +2420,8 @@ namespace GripSwitch
 			ReassertOneHandGraph(player, weap, curMode != 1);
 		}
 
-		void DispatchQueuedSheathe(RE::FormID a_id, bool a_isLeft, std::uint64_t a_until)
+		void DispatchQueuedSheathe(RE::FormID a_id, bool a_isLeft, std::uint64_t a_until,
+			RE::BSFixedString a_event, bool a_ready = false)
 		{
 			const auto pending = g_pendingSheatheUntilMs.load(std::memory_order_acquire);
 			if (pending != a_until) return;
@@ -2422,15 +2429,28 @@ namespace GripSwitch
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			auto* equipped = player ? player->GetEquippedObject(a_isLeft) : nullptr;
 			if (!equipped || equipped->GetFormID() != a_id) return;
+			using State = RE::WEAPON_STATE;
 			const auto ws = player->AsActorState()->GetWeaponState();
-			if (ws == RE::WEAPON_STATE::kSheathed || ws == RE::WEAPON_STATE::kSheathing) return;
-			if (ws != RE::WEAPON_STATE::kDrawn || HasActiveEquipClip(player, false, true)) {
-				AddDelayedTask(25, [a_id, a_isLeft, a_until] { DispatchQueuedSheathe(a_id, a_isLeft, a_until); });
+			if (ws == State::kSheathed) return;
+			const auto* camera = RE::PlayerCamera::GetSingleton();
+			const bool thirdPersonOnly = camera && camera->IsInThirdPerson();
+			if (HasActiveClip(player, [](const char* name) { return ContainsCaseInsensitive(name, "_unequip"); }, thirdPersonOnly)) return;
+			const bool ready = ws != State::kDrawing && ws != State::kWantToDraw &&
+				!HasActiveEquipClip(player, false, true, thirdPersonOnly);
+			if (!ready || !a_ready) {
+				AddDelayedTask(25, [a_id, a_isLeft, a_until, a_event, ready] {
+					DispatchQueuedSheathe(a_id, a_isLeft, a_until, a_event, ready);
+				});
 				return;
 			}
 			if (g_pendingSheatheUntilMs.compare_exchange_strong(a_until, 0, std::memory_order_acq_rel)) {
-				Diag::Trace("rapid-sheathe: dispatching queued sheathe");
-				player->DrawWeaponMagicHands(false);
+				Diag::Trace("rapid-sheathe: dispatching queued sheathe (ws={})", static_cast<int>(ws));
+				if (ws == State::kDrawn && a_event == "Unequip") {
+					player->DrawWeaponMagicHands(false);
+				} else if (!StandaloneBackDraw::TryNotify(player, a_event, true, thirdPersonOnly).has_value()) {
+					// The engine can enter kSheathing without starting an unequip clip.
+					player->NotifyAnimationGraph(a_event);
+				}
 			}
 		}
 
@@ -3215,10 +3235,10 @@ namespace GripSwitch
 						auto* right = player->GetEquippedObject(false);
 						auto* held = right ? right : player->GetEquippedObject(true);
 						if (held) {
-							const auto until = ::GetTickCount64() + 1500;
+							const auto until = ::GetTickCount64() + 2500;
 							g_pendingSheatheUntilMs.store(until, std::memory_order_release);
-							AddDelayedTask(25, [id = held->GetFormID(), left = !right, until] {
-								DispatchQueuedSheathe(id, left, until);
+							AddDelayedTask(25, [id = held->GetFormID(), left = !right, until, event = a_eventName] {
+								DispatchQueuedSheathe(id, left, until, event);
 							});
 							Diag::Trace("rapid-sheathe: queued '{}' while equip clip still active (ws={})",
 								a_eventName.c_str(), static_cast<int>(ws));
